@@ -14,6 +14,11 @@ install-dependencies:
 typecheck:
     pnpm run workspace:check
 
+# Check the full JS/TS source tree by default using the reviewed QG installer.
+[positional-arguments]
+check-quality *args:
+    @node scripts/checks/check-quality.ts "$@"
+
 # Run all workspace unit and integration tests that require only Node.js and pnpm.
 test:
     pnpm run workspace:test
@@ -30,9 +35,10 @@ check-source:
 check-source-container:
     @bash scripts/checks/source-gate-container.bash
 
-# Run the complete source gate directly in an already pinned native environment.
-check-source-native:
-    @bash scripts/checks/check-source-native.bash
+# Run the source gate with pinned native tools; --quality also enforces QG.
+[positional-arguments]
+check-source-native *args:
+    @bash scripts/checks/check-source-native.bash "$@"
 
 # Prepare matched package and image candidates from one reviewed monorepo commit.
 prepare-local:

@@ -30,6 +30,12 @@ Command execution requires an initialized running workspace. Transport
 cancellation terminates the host command process group; it is not a promise to
 terminate arbitrary detached processes inside the workspace.
 
+Host resource observation is separate from lifecycle and resource budgets.
+It is bound to the workspace record identity and its selected runtime. A
+runtime without a trusted accounting source reports unsupported; a failed or
+racing observation does not stand for zero. Observations neither modify state
+nor grant the guest access to host accounting or runtime control.
+
 Runtime `running` does not imply every optional integration is usable. Failed
 agent/plugin preparation returns a command failure and retains a running
 workspace with an explicit integration error, leaving its processes and data

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { GitExecutableIdentity } from "./repository.js";
 import { verifyNativeRootBundle } from "./native-root-import-git.js";
+import { parseNativeJson } from "./native-json.js";
 import {
   assertDurableNativeRootBundle,
   assertPrivateDirectory,
@@ -172,14 +173,8 @@ export async function receiveNativeRootBundle(options: ReceiveOptions): Promise<
 }
 
 function parsePrelude(bytes: Buffer): NativeRootImportPrelude {
-  let value: unknown;
-  try {
-    value = JSON.parse(bytes.toString("utf8"));
-  } catch (error) {
-    if (error instanceof SyntaxError) throw new NativeRootImportBundleError("root import prelude is invalid", { cause: error });
-    throw error;
-  }
-  const result = preludeSchema.safeParse(value);
+  const result = preludeSchema.safeParse(parseNativeJson(bytes.toString("utf8"),
+    (cause) => new NativeRootImportBundleError("root import prelude is invalid", { cause })));
   if (!result.success) throw new NativeRootImportBundleError("root import prelude is invalid", { cause: result.error });
   return result.data;
 }

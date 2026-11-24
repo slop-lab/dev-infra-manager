@@ -7,6 +7,8 @@ export type CandidateAcquisitionPhase = "candidate-acquisition" | "credential-ac
 export type AcquisitionProcessMetrics = {
   stdoutBytes: number; stderrBytes: number; exitCode: number | null; timeoutMilliseconds: number;
   termination?: "timeout" | "aborted" | "output-limit" | "process-unavailable";
+  remoteFailure?: { readonly kind: "http"; readonly request: "discovery" | "rpc"; readonly status: number }
+    | { readonly kind: "invalid-protocol" | "repository-not-found" };
 };
 
 const phases = new WeakMap<object, CandidateAcquisitionPhase>();
@@ -26,7 +28,8 @@ export async function acquisitionOperation<T>(phase: CandidateAcquisitionPhase, 
         ...(event === "start" ? {} : { status, elapsedMilliseconds: Math.ceil(performance.now() - started),
           ...(metrics === undefined ? {} : { stdoutBytes: metrics.stdoutBytes, stderrBytes: metrics.stderrBytes,
             exitCode: metrics.exitCode, timeoutMilliseconds: metrics.timeoutMilliseconds,
-            ...(metrics.termination === undefined ? {} : { termination: metrics.termination }) }) }) }) + "\n");
+            ...(metrics.termination === undefined ? {} : { termination: metrics.termination }),
+            ...(metrics.remoteFailure === undefined ? {} : { remoteFailure: metrics.remoteFailure }) }) }) }) + "\n");
     } catch { /* Presentation must not replace the owning operation's result. */ }
   };
   emit("start");

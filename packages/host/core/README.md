@@ -42,6 +42,16 @@ the workspace. Long-lived clients can bind connections to `workspaceId` so
 reusing a display name cannot redirect them to another workspace. Connection
 failures do not rewrite lifecycle state.
 
+`usage(name, workspaceId)` observes resource use without changing lifecycle
+state. Pass the immutable workspace ID when observing a linked execution.
+The built-in container runtime samples the verified local Docker cgroup v2
+scope, including descendants. An available sample reports exact decimal strings
+for cumulative CPU nanoseconds and current charged memory bytes (including
+cache); `null` means the counter was unavailable, not zero. Calculate rates
+only across samples with the same `runtimeGeneration`, increasing `observedAt`
+and nondecreasing CPU time. Other outcomes are `missing`, `stopped`,
+`unsupported` and `unavailable`. This host API is not exposed to the guest.
+
 The root export and `/workspace` expose workspace state, lifecycle, runtime and
 guest-delivery APIs. `/controller` exposes generic route, administration,
 host-input and extension registration; `/controller/cli` supplies controller

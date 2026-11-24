@@ -19,7 +19,8 @@ RUN cc -static -Os -s -o /build/guest-exit /build/guest-exit.c && \
     cp /boot/vmlinuz-virt /build/vmlinuz
 
 FROM alpine:3.22.2@sha256:4b7ce07002c69e8f3d704a9c5d6fd3053be500b7f1c69fc0d80990c2ad8dd412
-RUN apk add --no-cache qemu-system-x86_64
+RUN apk add --no-cache qemu-system-x86_64 && \
+    qemu-system-x86_64 -device virtio-balloon-pci,help | grep -q '^[[:space:]]*free-page-reporting='
 COPY --from=build /build/initramfs.gz /opt/dim/initramfs.gz
 COPY --from=build /build/vmlinuz /opt/dim/vmlinuz
 COPY dim-native-qemu-run /usr/local/bin/dim-native-qemu-run

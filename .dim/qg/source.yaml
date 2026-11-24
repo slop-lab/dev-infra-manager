@@ -1,0 +1,26 @@
+rules:
+  quality/sonarjs:
+    severity: warning
+    options: &source-scope
+      # Both backends further filter these trees to JS/TS source extensions.
+      files: ['packages/**', 'tests/**', 'scripts/**', 'tools/**', 'examples/**']
+      ignoredPaths:
+        - '**/vendor/**'
+        - '**/generated/**'
+        - '**/coverage/**'
+        - '**/build/**'
+        - '**/dist/**'
+        - '**/.local/**'
+        - '**/.pnpm-store/**'
+        - '**/node_modules/**'
+  quality/oxlint:
+    severity: error
+    options: *source-scope
+
+overrides:
+  # This preserved requirements/history document intentionally uses Korean.
+  - files: ['docs/guides/preserved-issues-implementation.md']
+    rules:
+      markdown/allowed-characters:
+        severity: error
+        options: { allowedLanguages: [ko-KR] }

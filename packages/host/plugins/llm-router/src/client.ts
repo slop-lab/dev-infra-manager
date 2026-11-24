@@ -5,7 +5,7 @@ export interface RouterIssuerConnection { schemaVersion: 1; endpoint: string; is
 export interface PrincipalScope { bindingId: string; projectId: string; routeId: string; workspaceId: string; workspaceName: string }
 export interface IssuedPrincipal { principalId: string; token: string; models: RouterModel[] }
 export async function issuePrincipal(connection: RouterIssuerConnection, scope: PrincipalScope, signal: AbortSignal): Promise<IssuedPrincipal> {
-  const response = await issuerRequest(connection, "/v1/host-principals", scope, signal);
+  const response = await issuerRequest(connection, "issue", scope, signal);
   const row = object(await response.json());
   if (row.schemaVersion !== 1 || typeof row.token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(row.token)
     || !Array.isArray(row.models) || !row.models.length) throw new Error("invalid issued router principal");
@@ -19,14 +19,23 @@ export async function issuePrincipal(connection: RouterIssuerConnection, scope: 
   return { principalId: identifier(row.principalId), token: row.token, models };
 }
 export async function revokePrincipal(connection: RouterIssuerConnection, scope: PrincipalScope, signal: AbortSignal): Promise<void> {
-  await issuerRequest(connection, "/v1/host-principals/revoke", scope, signal);
+  await issuerRequest(connection, "revoke", scope, signal);
 }
-async function issuerRequest(connection: RouterIssuerConnection, path: string, scope: PrincipalScope, signal: AbortSignal): Promise<Response> {
+async function issuerRequest(connection: RouterIssuerConnection, operation: "issue" | "revoke", scope: PrincipalScope, signal: AbortSignal): Promise<Response> {
+  const issuerId = identifier(connection.issuerId), projectId = identifier(scope.projectId), routeId = identifier(scope.routeId);
   const key = (await privateFile(connection.issuerKeyFile, 16 * 1024)).trim();
   if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw new Error("router issuer key must be a private 32-byte base64url secret");
+  const path = operation === "issue" ? "/v1/host-principals" : "/v1/host-principals/revoke";
   const response = await fetch(connection.endpoint + path, { method: "POST", redirect: "error", signal,
-    headers: { authorization: `Basic ${Buffer.from(`${connection.issuerId}:${key}`).toString("base64")}`, "content-type": "application/json" }, body: JSON.stringify(scope) });
-  if (!response.ok) { await response.body?.cancel(); throw new Error(`router principal operation denied (${response.status})`); }
+    headers: { authorization: `Basic ${Buffer.from(`${issuerId}:${key}`).toString("base64")}`, "content-type": "application/json" }, body: JSON.stringify(scope) });
+  if (!response.ok) {
+    // Do not expose an upstream body or let its cancellation hide the HTTP status.
+    try { await response.body?.cancel(); } catch { /* The HTTP status is authoritative. */ }
+    if (response.status === 403) {
+      throw new Error(`router principal ${operation} denied (403) for host issuer '${issuerId}', project '${projectId}', route '${routeId}'; ask the router operator to verify this issuer's project/route grant`);
+    }
+    throw new Error(`router principal operation denied (${response.status})`);
+  }
   return response;
 }
 

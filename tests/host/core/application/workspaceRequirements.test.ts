@@ -72,7 +72,13 @@ test("requirements check enabled exact installed metadata; obsolete versions and
     assert.deepEqual(await missingPlugins([spec], root), [spec]);
     await installed(root, "0.9.0"); assert.deepEqual(await missingPlugins([spec], root), [spec]);
     await installed(root, "0.10.0"); assert.deepEqual(await missingPlugins([spec], root), []);
-    await writeFile(path.join(root, "plugins.json"), JSON.stringify({ schemaVersion: 1, plugins: [] }));
+    const manifest = path.join(root, "plugins.json");
+    await writeFile(manifest, JSON.stringify({ schemaVersion: 1, plugins: ["", "@slop-lab/dim-host-plugin-mirrors"] }));
+    await assert.rejects(missingPlugins([spec], root), /invalid installed DIM plugin manifest/);
+    await writeFile(path.join(root, "node_modules/@slop-lab/dim-host-plugin-mirrors/package.json"), "{");
+    await writeFile(manifest, JSON.stringify({ schemaVersion: 1, plugins: ["@slop-lab/dim-host-plugin-mirrors"] }));
+    await assert.rejects(missingPlugins([spec], root), SyntaxError);
+    await writeFile(manifest, JSON.stringify({ schemaVersion: 1, plugins: [] }));
     assert.deepEqual(await missingPlugins([spec], root), [spec]);
   });
 });

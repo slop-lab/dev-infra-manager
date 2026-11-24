@@ -15,11 +15,11 @@ export async function verifyIsolatedInstallationUpdate(profile: IsolatedUpdatePr
   const beforeVersion = before.version, afterVersion = afterBundle.version;
   if (before.sha256 === afterBundle.sha256) throw new OperatorInputError("isolated update requires different reviewed before/after artifact closures; a no-op is not update acceptance");
   const root = await mkdtemp(path.join(tmpdir(), "dim-smoke-isolated-update-")), home = path.join(root, "home");
-  await mkdir(home, { mode: 0o700 });
   const env = isolatedEnvironment(root, home), run = createInstallCommand(env), name = smokeWorkspaceName("dim-smoke-update");
-  let owned: OwnedWorkspace | undefined, completed = false, failure: unknown;
+  let owned: OwnedWorkspace | undefined;
   const facade = (entry: string, args: readonly string[]) => checked(run, entry, args);
   try {
+    await mkdir(home, { mode: 0o700 });
     const source = path.join(root, "source"); await mkdir(source);
     await checked(run, "git", ["init", "--initial-branch=main", source]);
     await writeFile(path.join(source, "README.md"), "Isolated installation update acceptance.\n");
@@ -49,15 +49,23 @@ export async function verifyIsolatedInstallationUpdate(profile: IsolatedUpdatePr
     if (!after || typeof after !== "object" || !("id" in after) || after.id !== owned.id || !("runtimeStatus" in after) || after.runtimeStatus !== "running") throw new OperatorInputError("isolated update did not retain the exact running workspace");
     if ((await facade(profile.afterFacade, ["--host", "local", "exec", name, "--", "node", "-e", probe])).trim() !== "retained-auth-service") throw new OperatorInputError("isolated update lost service/auth continuity");
     await facade(profile.afterFacade, ["--host", "local", "exec", name, "--", "node", "-e", guestNestedData, "read", owned.id, "isolated-nested-retained"]);
-    completed = true; return { workspaceId: owned.id, beforeVersion, afterVersion, beforeArtifactsSha256: before.sha256, afterArtifactsSha256: afterBundle.sha256 };
   } catch (error) {
-    failure = error; throw new OperatorInputError(`isolated update failed; private fixture retained at ${root}`, { cause: error });
-  } finally {
-    if (owned !== undefined) {
-      try { await facade(profile.afterFacade, ["--host", "local", "discard", name, "--expect-id", owned.id, "--yes"]); }
-      catch (cleanupError) { throw new AggregateError([...(failure === undefined ? [] : [failure]), cleanupError], `isolated update cleanup unconfirmed; private fixture retained at ${root}`); }
+    const failure = new OperatorInputError(`isolated update failed; private fixture retained at ${root}`, { cause: error });
+    await discard(failure);
+    throw failure;
+  }
+  await discard();
+  try { await rm(root, { recursive: true, force: true }); }
+  catch (error) { throw new OperatorInputError(`isolated update could not remove private fixture at ${root}`, { cause: error }); }
+  return { workspaceId: owned.id, beforeVersion, afterVersion, beforeArtifactsSha256: before.sha256, afterArtifactsSha256: afterBundle.sha256 };
+
+  async function discard(failure?: OperatorInputError): Promise<void> {
+    if (owned === undefined) return;
+    try { await facade(profile.afterFacade, ["--host", "local", "discard", name, "--expect-id", owned.id, "--yes"]); }
+    catch (error) {
+      const detail = `isolated update cleanup unconfirmed; private fixture retained at ${root}`;
+      throw new AggregateError(failure ? [failure, error] : [error], failure ? `${failure.message}; ${detail}` : detail);
     }
-    if (completed) await rm(root, { recursive: true, force: true });
   }
 }
 

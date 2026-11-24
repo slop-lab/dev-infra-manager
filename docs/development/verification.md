@@ -135,6 +135,12 @@ a fixed two-CPU container limit. The portable hosted jobs do not run that contai
 examples' lightweight `verify` stages with the installed supported
 toolchain; it does not run privileged fixtures or VM example stages.
 
+For the strong QG stage, use `just check-source-native --quality` with
+the [reviewed QG installer](../../.dim/qg/README.md). It runs a full source
+quality scan before type checks and builds, and fails if the tool is unavailable.
+`just check-quality` runs that scan by itself; use its staged or changed modes
+only when you intentionally want a smaller diagnostic view.
+
 The authoritative managed DIM `source` job remains the full locked workspace
 build, type checks and ordinary test suite. `.dim/ci/runner.yml` selects
 `scripts/ci/source.bash`; `.dim/repos.yml` requires that ordinary-sysbox job.
@@ -142,6 +148,11 @@ Its Node version and resource profile come from the operator's digest-pinned
 job image and worker slot; it is not automatically a Node 24/26 matrix.
 Review the actual descriptor and runtime evidence. Cold/cached practical VM
 qualification remains a separate explicit hardware workflow and release gate.
+
+The Native source script also accepts `--quality` when trusted runner setup
+can provide the same verified installer. The ordinary Native and public
+hosted jobs do not yet enforce QG: the published QG release does not ship
+the reviewed preset. Their pass is not evidence of a QG pass.
 
 The repository's DIM source job, `scripts/ci/source.bash`, prepares pinned pnpm
 10.13.1 and Just 1.43.1 inside the disposable job. Just uses the same verified
@@ -303,6 +314,18 @@ KVM. Both lanes use an ordinary Ubuntu job image, install an OS package through
 real DNS/egress, deliver read-only plugin configuration and verify workspace
 output. The VM lane also checks that job root cannot remove its PID fence.
 Image archives are extracted only inside the VM; the host never unpacks them.
+
+For an offline KVM check of free-page reporting, build a fresh ordinary QEMU
+supervisor, use its local image ID, and leave the fixture's pinned Ubuntu image
+in the local cache:
+
+```bash
+DIM_TEST_NATIVE_QEMU_RUNNER_IMAGE=sha256:IMAGE_ID pnpm --dir tests exec vitest run \
+  host/plugins/execution-worker/nativeQemuFreePageReporting.test.ts
+```
+
+The fixture checks guest negotiation, the PID limit and retained output. It
+does not measure host memory savings or qualify the Ubuntu hardware runner.
 
 The QEMU service ownership and process-safety fixtures require a root-owned,
 canonical Node interpreter and root filesystem operations. Run

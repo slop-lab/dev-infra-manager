@@ -91,7 +91,7 @@ export async function runExecutionWorker(options: ExecutionWorkerOptions): Promi
         journal.pendingResult=result; await writeJournal(journalPath,journal);
         return await finishArtifactUpload(journal, assignment, pending, signal);
       } finally {
-        if (!await root.cleanup(assignment.id,{runner,grant})) throw new Error("CI private root cleanup is uncertain; slot remains fenced");
+        await requirePrivateRootCleanup(root, assignment.id, { runner, grant });
       }
     });
     journal.result = result;
@@ -147,7 +147,8 @@ export async function runExecutionWorker(options: ExecutionWorkerOptions): Promi
           // Old interrupted journals acquire their budget once; subsequent restarts cannot reset it.
           if (journal.artifactUploadDeadlineAt === undefined) { journal.artifactUploadDeadlineAt = Date.now() + uploadBudget; await writeJournal(journalPath, journal); }
           const outcome = await finishArtifactUpload(journal, assignment, pending, signal);
-          if (journal.root !== undefined && !await new NativeHostPrivateRoot(options.directory,journal.root).cleanup(assignment.id,{runner:options.runner!,grant:assignment.grant!})) throw new Error("CI private root cleanup is uncertain; slot remains fenced");
+          if (journal.root !== undefined) await requirePrivateRootCleanup(new NativeHostPrivateRoot(options.directory, journal.root),
+            assignment.id, { runner: options.runner!, grant: assignment.grant! });
           journal.result=outcome;await writeJournal(journalPath,journal);
         });
       } catch(error) {
@@ -165,15 +166,17 @@ export async function runExecutionWorker(options: ExecutionWorkerOptions): Promi
         journal.root === undefined ? options.directory : new NativeHostPrivateRoot(options.directory, journal.root).path)) {
         throw new Error("CI resource cleanup is uncertain; slot remains fenced");
       }
-      if (journal.root !== undefined && !await new NativeHostPrivateRoot(options.directory, journal.root).cleanup(assignment.id,
+      if (journal.root !== undefined) await requirePrivateRootCleanup(new NativeHostPrivateRoot(options.directory, journal.root), assignment.id,
         !isTaskAssignment(assignment) && assignment.grant !== undefined && options.runner !== undefined
-          ? { runner: options.runner, grant: assignment.grant } : undefined)) {
-        throw new Error("CI private root cleanup is uncertain; slot remains fenced");
-      }
+          ? { runner: options.runner, grant: assignment.grant } : undefined);
       await retry(() => options.client.recover(assignment, options.signal));
     }
     if (!isTaskAssignment(assignment) && journal.result !== undefined && !artifactUploadTimedOut(journal.result)) await rm(join(options.directory,"artifacts-"+assignment.id),{recursive:true,force:true});
     await clear();
+  }
+  async function requirePrivateRootCleanup(root: NativeHostPrivateRoot, assignmentId: string,
+    ownership: Parameters<NativeHostPrivateRoot["cleanup"]>[1]): Promise<void> {
+    if (!await root.cleanup(assignmentId, ownership)) throw new Error("CI private root cleanup is uncertain; slot remains fenced");
   }
   function taskHandler(assignment: TaskAssignment): ExecutionTaskHandler {
     const handler = options.taskHandlers?.find((handler) => handler.taskType === assignment.event.taskType && handler.revision === assignment.event.handlerRevision);

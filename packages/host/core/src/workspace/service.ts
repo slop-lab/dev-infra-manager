@@ -7,9 +7,12 @@ import { workspaceImageReference } from "../workspaceImageReference.js";
 import type { AcquiredWorkspaceSource, WorkspaceRecord, WorkspaceResources, WorkspaceSource, WorkspaceView } from "./models.js";
 import { WorkspaceStore, validateResources, workspaceName } from "./store.js";
 import { validateWorkspacePort } from "./portBridge.js";
+import type { WorkspaceRuntimeUsage, WorkspaceUsage } from "./resourceUsage.js";
 
 export interface WorkspaceRuntime {
   inspect(record: WorkspaceRecord): Promise<{ running: boolean } | undefined>;
+  /** Read-only measurements for runtime-owned resources. No guest commands or lifecycle hooks. */
+  usage?(record: WorkspaceRecord): Promise<WorkspaceRuntimeUsage>;
   create(record: WorkspaceRecord): Promise<void>;
   start(record: WorkspaceRecord): Promise<void>;
   stop(record: WorkspaceRecord): Promise<void>;
@@ -65,6 +68,14 @@ export class WorkspaceService {
     return Promise.all((await this.store.list()).map((record) => this.observe(record)));
   }
   async show(name: string): Promise<WorkspaceView> { return this.observe(await this.store.read(workspaceName(name))); }
+
+  /** Host-only observation bound to the immutable record ID, even if the name is later reused. */
+  async usage(name: string, expectedWorkspaceId?: string): Promise<WorkspaceUsage> {
+    const record = await this.store.read(workspaceName(name));
+    this.requireIdentity(record, expectedWorkspaceId);
+    const sample: WorkspaceRuntimeUsage = await this.runtime.usage?.(record) ?? { status: "unsupported" };
+    return { ...sample, workspaceId: record.id, runtime: record.runtime };
+  }
 
   private async observe(record: WorkspaceRecord): Promise<WorkspaceView> {
     try {

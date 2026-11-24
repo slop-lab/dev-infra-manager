@@ -31,6 +31,7 @@ export async function checkWorkspace(service: CheckOperations, options: { source
   const marker = `.dim-check-${token}`, volume = `dim-check-${token}`;
   const checks: string[] = [];
   let workspaceId: string | undefined;
+  let failure: { error: unknown } | undefined;
   try {
     const created = await service.create({ name, source: { url: options.source, ...(options.ref === undefined ? {} : { ref: options.ref }) },
       ...(options.image === undefined ? {} : { image: options.image }),
@@ -47,10 +48,12 @@ export async function checkWorkspace(service: CheckOperations, options: { source
       if (verified !== 0) throw new UserError(`workspace-check lost persistent data after ${operation}`);
       checks.push(operation);
     }
-    return { workspace: name, checks, removed: true };
-  } finally {
-    // No user-selected workspace name is accepted, so cleanup cannot discard an existing workspace.
-    try { if (cleanup) await cleanup(name, workspaceId); else await service.discard(name); }
-    catch (error) { if (!(error instanceof MissingRecordError)) throw error; }
+  } catch (error) {
+    failure = { error };
   }
+  // No user-selected workspace name is accepted, so cleanup cannot discard an existing workspace.
+  try { if (cleanup) await cleanup(name, workspaceId); else await service.discard(name); }
+  catch (error) { if (!(error instanceof MissingRecordError)) throw error; }
+  if (failure !== undefined) throw failure.error;
+  return { workspace: name, checks, removed: true };
 }

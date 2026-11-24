@@ -10,6 +10,7 @@ exec tar --create --file - --directory "$root" \
   --exclude='dist' --exclude='*/dist' \
   --exclude='userstate' --exclude='*/userstate' \
   --exclude='.local' --exclude='*/.local' \
+  --exclude='./kvm' \
   --exclude='.gitcredentials' --exclude='*/.gitcredentials' \
   --exclude='.git-credentials' --exclude='*/.git-credentials' \
   --exclude='.docker' --exclude='*/.docker' \

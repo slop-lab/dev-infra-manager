@@ -370,26 +370,23 @@ describe("control-plane private source staging", () => {
     await expect(action).rejects.toThrow(/distinct/);
   });
 
-  it.each([
-    ["native activation token", controlPlaneSecrets.nativeActivation],
-    ["execution activation token", controlPlaneSecrets.executionActivation]
-  ])("rejects a root importer reused as the generated %s", async (_label, password) => {
-    // Given
+  it.each(([
+    ["root importer", "projectRootImporters", "project-root-importer-a"],
+    ["root read issuer", "projectRootReadIssuers", "project-root-read-issuer-a"]
+  ] as const).flatMap(([role, field, username]) => [
+    [role, "native activation token", field, username, controlPlaneSecrets.nativeActivation],
+    [role, "execution activation token", field, username, controlPlaneSecrets.executionActivation]
+  ] as const))("rejects a %s reused as the generated %s", async (_role, _token, field, username, password) => {
     const input = await fixture();
     await writePrivate(input.paths.nativeConfig, `${JSON.stringify({
       ...nativeServiceConfig(),
-      projectRootImporters: [{ hostId: "host-a", username: "project-root-importer-a", password }]
+      [field]: [{ hostId: "host-a", username, password }]
     })}\n`);
     const sources = await readControlPlaneSources(input.parsed);
-
-    // When
-    const action = () => completeControlPlaneSourcePreflight(sources, {
+    expect(() => completeControlPlaneSourcePreflight(sources, {
       nativeGit: Buffer.from(`${controlPlaneSecrets.nativeActivation}\n`),
       execution: Buffer.from(`${controlPlaneSecrets.executionActivation}\n`)
-    });
-
-    // Then
-    expect(action).toThrow(/distinct/);
+    })).toThrow(/distinct/);
   });
 
   it("binds root importer changes to the operator source bytes and generation digest", async () => {
@@ -472,28 +469,6 @@ describe("control-plane private source staging", () => {
 
     // Then
     await expect(action).rejects.toThrow(/distinct/);
-  });
-
-  it.each([
-    ["native activation token", controlPlaneSecrets.nativeActivation],
-    ["execution activation token", controlPlaneSecrets.executionActivation]
-  ])("rejects a root read issuer reused as the generated %s", async (_label, password) => {
-    // Given
-    const input = await fixture();
-    await writePrivate(input.paths.nativeConfig, `${JSON.stringify({
-      ...nativeServiceConfig(),
-      projectRootReadIssuers: [{ hostId: "host-a", username: "project-root-read-issuer-a", password }]
-    })}\n`);
-    const sources = await readControlPlaneSources(input.parsed);
-
-    // When
-    const action = () => completeControlPlaneSourcePreflight(sources, {
-      nativeGit: Buffer.from(`${controlPlaneSecrets.nativeActivation}\n`),
-      execution: Buffer.from(`${controlPlaneSecrets.executionActivation}\n`)
-    });
-
-    // Then
-    expect(action).toThrow(/distinct/);
   });
 
   it.each([

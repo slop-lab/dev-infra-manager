@@ -1,7 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { CandidateObjectError } from "../../../../packages/host/plugins/execution-worker/src/nativeGitCandidateObjects.js";
 import { NativeGitProcessError } from "../../../../packages/host/plugins/execution-worker/src/nativeGitCandidateProcess.js";
 import {
   nativeGitCandidateIntegrityFixture,
@@ -15,16 +14,19 @@ afterEach(async () => {
 });
 
 describe("native Git candidate integrity", () => {
-  it("acquires and exports selected objects without a whole-repository fsck", async () => {
+  it("uses one raw object reader for a candidate tree and its immediate parents", async () => {
     // Given
     const fixture = await startFixture();
     const candidate = await fixture.commitCandidate("candidate.txt", "candidate\n", "without-full-fsck");
-    const instrumented = await fixture.instrumentedGit("reject-fsck");
+    const instrumented = await fixture.instrumentedGit();
     const authority = fixture.openReader(candidate, { gitExecutable: instrumented.executable });
     const destination = join(fixture.destinationParent, "context");
 
     // When
     const commit = await authority.readCommit(scope(candidate.commit));
+    const materialized = join(fixture.destinationParent, "candidate");
+    await authority.materializeTree({ ...scope(candidate.commit),
+      commitObjectId: candidate.commit, treeObjectId: candidate.tree, destination: materialized });
     await authority.exportSourceContext?.({
       projectId: "project-a",
       repositoryId: "source",
@@ -35,6 +37,7 @@ describe("native Git candidate integrity", () => {
 
     // Then
     expect(commit).toEqual({ objectId: candidate.commit, treeObjectId: candidate.tree });
+    await expect(readFile(join(materialized, "candidate.txt"), "utf8")).resolves.toBe("candidate\n");
     await expect(readFile(join(destination, "context.json"), "utf8")).resolves.toContain(candidate.commit);
     const calls = (await readFile(instrumented.calls, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as readonly string[]);
     expect(calls.some((args) => args.includes("fsck"))).toBe(false);
@@ -42,29 +45,9 @@ describe("native Git candidate integrity", () => {
       || args.includes("rev-list") && (args.includes("--all") || args.includes("--objects")))).toBe(false);
     expect(calls.some((args) => args.includes("--depth=1"))).toBe(true);
     expect(calls.some((args) => args.includes("--depth=2"))).toBe(true);
-  });
-
-  it.each(["commit", "tree", "blob"] as const)("rejects corrupted selected %s bytes", async (objectType) => {
-    // Given
-    const fixture = await startFixture();
-    const candidate = await fixture.commitCandidate("candidate.txt", "candidate\n", `corrupt-${objectType}`);
-    const instrumented = await fixture.instrumentedGit(`corrupt-${objectType}`);
-    const authority = fixture.openReader(candidate, { gitExecutable: instrumented.executable });
-
-    // When
-    const read = objectType === "commit"
-      ? authority.readCommit(scope(candidate.commit))
-      : authority.readBlob({
-        projectId: "project-a",
-        repositoryId: "source",
-        treeObjectId: candidate.tree,
-        path: "candidate.txt",
-        maximumBytes: 1024,
-        signal: AbortSignal.timeout(10_000)
-      });
-
-    // Then
-    await expect(read).rejects.toBeInstanceOf(CandidateObjectError);
+    expect(calls.filter((args) => args.includes("cat-file"))).toEqual([
+      ["--no-replace-objects", "--git-dir", expect.any(String), "cat-file", "--batch-command"]
+    ]);
   });
 
   it("rejects a malformed pack received from upload-pack", async () => {

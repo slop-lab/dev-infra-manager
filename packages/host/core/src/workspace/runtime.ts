@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { UserError } from "../errors.js";
 import type { CommandResult, CommandRunner, RunOptions, StreamingCommandRunner } from "../types.js";
@@ -11,6 +10,7 @@ import type { ResolvedWorkspaceRuntimeTarget, WorkspaceRuntimeTarget } from "./s
 import { validateWorkspacePort, workspacePortBridge, workspacePortBridgeMarker, workspacePortCleanup } from "./portBridge.js";
 import { resolveContainerWorkspaceTarget } from "./containerTarget.js";
 import { runContainerWorkspaceCopy } from "./copyRuntime.js";
+import { measureContainerWorkspaceUsage, type OwnedContainerUsageInspection, type WorkspaceRuntimeUsage } from "./resourceUsage.js";
 import { workspaceRuntimeResources } from "./runtimeResources.js";
 
 export { workspaceRuntimeResources } from "./runtimeResources.js";
@@ -67,6 +67,15 @@ export class ContainerWorkspaceRuntime {
   }
 
   async inspect(record: WorkspaceRecord): Promise<WorkspaceRuntimeInspection | undefined> {
+    const container = await this.inspectOwnedContainer(record);
+    return container === undefined ? undefined : { id: container.Id, running: container.State.Running };
+  }
+
+  usage(record: WorkspaceRecord): Promise<WorkspaceRuntimeUsage> {
+    return measureContainerWorkspaceUsage(() => this.inspectOwnedContainer(record));
+  }
+
+  private async inspectOwnedContainer(record: WorkspaceRecord): Promise<OwnedContainerUsageInspection | undefined> {
     const resources = workspaceRuntimeResources(record);
     const container = await this.inspectResource("container", resources.container);
     if (container === undefined) return undefined;
@@ -105,7 +114,7 @@ export class ContainerWorkspaceRuntime {
     if (typeof container.Id !== "string" || typeof state.Running !== "boolean") {
       throw new UserError("Docker returned an invalid workspace inspection");
     }
-    return { id: container.Id, running: state.Running };
+    return container as Record<string, unknown> & OwnedContainerUsageInspection;
   }
 
   /** Creates a stopped container. Existing persistent data is never deleted on failure. */
@@ -176,10 +185,13 @@ export class ContainerWorkspaceRuntime {
       'test -z "$(ls -A /workspace)" || { echo "workspace checkout is already populated; preserving its data" >&2; exit 1; }']);
     // Docker's archive-copy API cannot inspect Sysbox rootfs paths reliably on
     // all supported daemons. Transfer through exec, without exposing a host mount.
-    const temporary = await mkdtemp(path.join(tmpdir(), "dim-workspace-seed-"));
+    // Keep the archive beside the acquired checkout in DIM-owned staging.
+    // Global tmpfs may have a smaller per-user quota than workspace storage.
+    const checkout = path.resolve(directory);
+    const temporary = await mkdtemp(path.join(path.dirname(checkout), "seed-"));
     try {
       const archive = path.join(temporary, "checkout.tar");
-      const packed = await this.runner.run("tar", ["--create", "--file", archive, "--directory", path.resolve(directory), "."]);
+      const packed = await this.runner.run("tar", ["--create", "--file", archive, "--directory", checkout, "."]);
       if (packed.exitCode !== 0) throw new UserError(`cannot package workspace checkout: ${packed.stderr.trim()}`);
       const input = createReadStream(archive);
       try {
@@ -272,24 +284,27 @@ export class ContainerWorkspaceRuntime {
     validateWorkspacePort(port);
     const container = await this.requireRunning(record);
     const token = randomUUID();
-    let exitCode: number | undefined;
+    // A cancelled Docker CLI does not reliably terminate its exec process.
+    // Cleanup has its own short lifetime, independent of the cancelled request.
+    const cleanupConnection = async () => {
+      const cleanup = await this.cleanupRunner.run("docker", [
+        "exec", "--user", "dim", container.id, "node", "--input-type=commonjs", "-e", workspacePortCleanup, token
+      ], { signal: AbortSignal.timeout(3000) });
+      if (cleanup.exitCode !== 0 && !/no such container|container .* is not running/i.test(cleanup.stderr)) {
+        throw new UserError(`workspace '${record.name}' connection cleanup could not be confirmed: ${cleanup.stderr.trim()}`);
+      }
+    };
+    let exitCode: number;
     try {
       exitCode = await this.runner.runStreaming("docker", this.execArguments(record, container.id, [
         "node", "--input-type=commonjs", "-e", workspacePortBridge, String(port), workspacePortBridgeMarker, token
       ], options), options);
-      return exitCode;
-    } finally {
-      // A cancelled Docker CLI does not reliably terminate its exec process.
-      // Cleanup has its own short lifetime, independent of the cancelled request.
-      if (exitCode !== 0 || options.signal?.aborted) {
-        const cleanup = await this.cleanupRunner.run("docker", [
-          "exec", "--user", "dim", container.id, "node", "--input-type=commonjs", "-e", workspacePortCleanup, token
-        ], { signal: AbortSignal.timeout(3000) });
-        if (cleanup.exitCode !== 0 && !/no such container|container .* is not running/i.test(cleanup.stderr)) {
-          throw new UserError(`workspace '${record.name}' connection cleanup could not be confirmed: ${cleanup.stderr.trim()}`);
-        }
-      }
+    } catch (error) {
+      await cleanupConnection();
+      throw error;
     }
+    if (exitCode !== 0 || options.signal?.aborted) await cleanupConnection();
+    return exitCode;
   }
 
   resolveTarget(record: WorkspaceRecord, target: WorkspaceRuntimeTarget): Promise<ResolvedWorkspaceRuntimeTarget> {

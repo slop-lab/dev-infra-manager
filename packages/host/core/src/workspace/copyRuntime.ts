@@ -16,25 +16,24 @@ type ContainerCopyInput = {
 };
 
 export async function runContainerWorkspaceCopy(input: ContainerCopyInput): Promise<number> {
-  let exitCode: number | undefined;
-  let failure: unknown;
+  const cleanupCopy = async () => {
+    const workdir = `/workspace${input.record.source.workingDirectory ? `/${input.record.source.workingDirectory}` : ""}`;
+    const target = path.posix.resolve(workdir, input.operation.path);
+    const cleanup = await input.cleanupRunner.run("docker", [
+      "exec", "--user", "dim", input.container, "node", "--input-type=commonjs", "-e",
+      workspaceCopyCleanup, target, workspaceCopyMarker, "cleanup", input.operation.token
+    ], { signal: AbortSignal.timeout(3000) });
+    if (cleanup.exitCode !== 0) {
+      throw new UserError(`workspace '${input.record.name}' copy cleanup could not be confirmed: ${cleanup.stderr.trim() || cleanup.stdout.trim()}`);
+    }
+  };
+  let exitCode: number;
   try {
     exitCode = await input.runner.runStreaming("docker", input.runArguments, input.options);
-    return exitCode;
   } catch (error) {
-    failure = error;
+    await cleanupCopy();
     throw error;
-  } finally {
-    if (exitCode !== 0 || input.options.signal?.aborted || failure !== undefined) {
-      const workdir = `/workspace${input.record.source.workingDirectory ? `/${input.record.source.workingDirectory}` : ""}`;
-      const target = path.posix.resolve(workdir, input.operation.path);
-      const cleanup = await input.cleanupRunner.run("docker", [
-        "exec", "--user", "dim", input.container, "node", "--input-type=commonjs", "-e",
-        workspaceCopyCleanup, target, workspaceCopyMarker, "cleanup", input.operation.token
-      ], { signal: AbortSignal.timeout(3000) });
-      if (cleanup.exitCode !== 0) {
-        throw new UserError(`workspace '${input.record.name}' copy cleanup could not be confirmed: ${cleanup.stderr.trim() || cleanup.stdout.trim()}`);
-      }
-    }
   }
+  if (exitCode !== 0 || input.options.signal?.aborted) await cleanupCopy();
+  return exitCode;
 }

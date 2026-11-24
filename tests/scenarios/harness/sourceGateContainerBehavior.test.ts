@@ -11,13 +11,14 @@ const imageId = `sha256:${"a".repeat(64)}`;
 const containerId = "b".repeat(64);
 
 describe("source gate container behavior", () => {
-  it("omits conventional credential sentinels while retaining reviewed source", async () => {
+  it("omits local credentials and VM state while retaining reviewed source", async () => {
     // Given
     const root = await mkdtemp(resolve(tmpdir(), "dim-source-archive-"));
     try {
       const sentinels = [
         ".git-credentials", ".netrc", ".docker/config.json", ".ssh/id_ed25519",
-        "nested/.git-credentials", "nested/.netrc", "nested/.docker/config.json", "nested/.ssh/id_ed25519"
+        "nested/.git-credentials", "nested/.netrc", "nested/.docker/config.json", "nested/.ssh/id_ed25519",
+        "kvm/local-vm.key", "kvm/local.qcow2"
       ];
       await Promise.all(sentinels.map(async (path) => {
         const target = resolve(root, path);
@@ -25,6 +26,9 @@ describe("source gate container behavior", () => {
         await writeFile(target, `secret:${path}\n`);
       }));
       await writeFile(resolve(root, "reviewed.txt"), "reviewed\n");
+      const kvmSource = "packages/host/plugins/kvm/README.md";
+      await mkdir(resolve(root, kvmSource, ".."), { recursive: true });
+      await writeFile(resolve(root, kvmSource), "source\n");
 
       // When
       const archive = spawnSync("bash", [archivePath, root]);
@@ -34,6 +38,7 @@ describe("source gate container behavior", () => {
       expect(archive.status, archive.stderr.toString()).toBe(0);
       expect(listing.status, listing.stderr).toBe(0);
       expect(listing.stdout).toContain("./reviewed.txt");
+      expect(listing.stdout).toContain(`./${kvmSource}`);
       for (const sentinel of sentinels) expect(listing.stdout).not.toContain(sentinel);
     } finally {
       await rm(root, { recursive: true, force: true });

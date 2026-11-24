@@ -325,7 +325,7 @@ that an arbitrary large codebase has no possible further improvements.
 The subsequent request expanded implementation to every preserved issue,
 including LLM routing, VM workspaces, persistent auxiliary VMs and tunnels.
 Those implementations live in optional plugins; the current acceptance map is
-[preserved-issues-implementation.md](preserved-issues-implementation.md).
+[preserved-issues-implementation.md](../guides/preserved-issues-implementation.md).
 Actual KVM is available on this host outside the restricted process sandbox.
 Disposable Incus/KVM experiments are tracked separately from source-only tests.
 
@@ -352,7 +352,7 @@ Disposable Incus/KVM experiments are tracked separately from source-only tests.
 This audit concerns the responsibility and usability rework. The subsequent
 implementation also covers the preserved issue contents; its current evidence
 and explicit external verification boundaries are recorded in
-[preserved-issues-implementation.md](preserved-issues-implementation.md). No
+[preserved-issues-implementation.md](../guides/preserved-issues-implementation.md). No
 source change closes or edits the original issues. Hardware-specific mechanics
 and first-time host provisioning remain separate from ordinary developer checks.
 

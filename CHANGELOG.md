@@ -24,6 +24,11 @@ is implied by these source changes.
   original gateway without issuing new principals or rotating scoped credentials;
   restore the prior connection after failed transport repair without overwriting
   concurrent guest endpoint or metadata edits even when the credential is unchanged.
+  Operators can stage an exact acquired-source auto-attachment enrollment and
+  matching control-plane issuer grant together without changing live files.
+  On systemd user hosts, workspace service bridges survive shutdown of the
+  caller service or session that started them, so in-flight model streams stay connected.
+  Cancellation before a service channel opens no longer starts a guest helper.
   Report missing gateway selection with `dim llm recover` guidance; preserve a
   running workload and expose failed integration preparation instead of hiding
   readiness failure behind an unqualified running state. Detect unavailable guest
@@ -31,6 +36,10 @@ is implied by these source changes.
   keep-data recovery guidance instead of blaming healthy cache URLs. Diagnose
   the recorded Sysbox time-namespace startup incompatibility without changing
   daemon settings, restarting workloads or falling back to another runtime.
+  Seed container checkouts using DIM-owned staging rather than the system
+  temporary directory, so global temporary-file quotas do not block creation.
+  Provide a host-only workspace CPU and memory snapshot for owned container
+  scopes, with distinct unavailable samples and restart-safe counter identity.
   Extend the explicit
   selected-host real-use gate to ordinary repositories, real application schema
   handoff, scoped auxiliary VMs and isolated installation updates, reporting
@@ -62,6 +71,10 @@ is implied by these source changes.
   package identity, keeping feature credentials with their owners and starting
   providers before repository listeners.
 
+- Speed up trusted CI checkout materialization by reading exact objects through
+  one Git batch process per selected repository. Keep Git fetch integrity checks
+  and per-job extraction limits without rehashing each object in DIM.
+
 - Make Git services independently composable through DIM-independent
   `@slop-lab/gs-*` packages. Support standalone durable repository policy and
   protected promotion, review/merge, optional diff/blame, PR/discussions, CI and
@@ -77,7 +90,13 @@ is implied by these source changes.
   counts; request patches and full history with `--full --json`.
 
 - Repository imports consistently configure `.dim/` review with the connected reviewer, preserve explicit review and CI policies, and report missing review configuration without silently waiving protection. Initial preparation honors the operation deadline, attests the serving generation, and distinguishes explicit rejection from an unconfirmed write without blind retries or discarding immutable import intent.
-- CI source acquisition reports bounded authentication, transport and timeout failure codes, per-phase timing and Git subprocess byte counts for both Sysbox and QEMU without exposing read credentials or raw errors. Scoped log inspection exposes a nonempty diagnostic prefix when a verified empty retained stream contradicts it, without presenting that prefix as a complete log. Hardware attempts prepare each distinct pinned image once; failed acquisition remains failed required evidence.
+- CI source acquisition reports bounded authentication, transport and timeout failure codes, per-phase timing and Git subprocess byte counts for both Sysbox and QEMU without exposing read credentials or raw errors. Recognized Git discovery and RPC failures retain a fixed response category or numeric HTTP status; a Git backend outage no longer masquerades as a stale execution lease. Scoped log inspection exposes a nonempty diagnostic prefix when a verified empty retained stream contradicts it, without presenting that prefix as a complete log. Hardware attempts prepare each distinct pinned image once; failed acquisition remains failed required evidence.
+  CI workers reuse Git's received-object integrity checks instead of rehashing
+  every candidate object during extraction. Exact candidate selection and safe
+  extraction limits remain enforced.
+- Native CI jobs reading the same repository no longer invalidate each other's
+  Git reads just by requesting a read lease. Lease admission stays ordered with
+  repository changes, and real changes still invalidate stale authorization.
 - Let workspace agents request exact-candidate DIM CI and inspect job status,
   verified log tails and downloadable failure artifacts through their scoped
   `dim-ci` integration. Retain bounded full logs and explicitly selected files
@@ -92,8 +111,10 @@ is implied by these source changes.
   disk-backed temporary storage and explicit bounded source manifests for exact
   scheduled practical VM validation, with temporary host-loopback emergency SSH
   and fresh pinned per-VM keys for operator diagnosis. Reserve separate bounded
-  hypervisor headroom without increasing guest memory; ordinary source checks keep their existing
-  lightweight execution path. Allocate worker capacity from explicitly bounded
+  hypervisor headroom without increasing guest memory; ordinary source checks
+  keep their lightweight execution path. Ordinary QEMU CI guests can return
+  unused pages to the host without changing memory limits or requiring page
+  reporting for the job to run. Allocate worker capacity from explicitly bounded
   operator pools as compatible work queues, and drain idle workers without
   interrupting execution, result upload or owned cleanup. Keep scheduling
   decisions separate from host worker lifecycle and use pool-scoped authority.

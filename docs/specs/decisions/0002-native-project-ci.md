@@ -82,7 +82,7 @@ job.
   behavior, workspace isolation and physical KVM mechanics. Missing hardware is
   an unavailable verification prerequisite, not a passing VM check.
 
-See [candidate-controlled ordinary CI](0001-candidate-controlled-native-execution.md),
+See [candidate-controlled ordinary CI](0001-candidate-controlled-native-ordinary-ci.md),
 [CI runners](../../guides/ci-runners.md), [workspace configuration](../03-configuration.md),
 [repository lifecycle](../13-repo-workspace-lifecycle.md), and the
 [installer facade](../14-installer-facade.md).

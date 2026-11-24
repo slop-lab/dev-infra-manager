@@ -10,10 +10,11 @@ import { nativeRunnerScript } from "../../packages/host/plugins/execution-worker
 
 const [runtime, supervisor, image] = process.argv.slice(2);
 if (!["container", "vm"].includes(runtime ?? "") || !supervisor || !image || !/@sha256:[0-9a-f]{64}$/.test(image)) throw new Error("usage: tsx native-ci-runtime-smoke.mts container|vm SUPERVISOR_IMAGE UBUNTU_IMAGE@sha256:DIGEST");
-const root = await mkdtemp(join(tmpdir(), "dim-ci-live-")), job = join(root, "job"), workspace = join(root, "workspace");
-const name = `dim-ci-live-${randomUUID()}`, runner = new ProcessRunner();
 const uid = process.getuid?.(), gid = process.getgid?.(), kvm = runtime === "vm" ? await stat("/dev/kvm") : undefined;
 if (uid === undefined || gid === undefined || kvm && !kvm.isCharacterDevice()) throw new Error("Linux/KVM is required");
+const root = await mkdtemp(join(tmpdir(), "dim-ci-live-")), job = join(root, "job"), workspace = join(root, "workspace");
+const name = `dim-ci-live-${randomUUID()}`, runner = new ProcessRunner();
+const failures: unknown[] = [];
 try {
   await mkdir(job, { mode: 0o755 }); await mkdir(workspace); await mkdir(join(workspace, "fixture"));
   await writeFile(join(job, "descriptor.json"), "{}\n", { mode: 0o444 });
@@ -57,15 +58,26 @@ printf retained >/workspace/ci-result
   assert.equal(result.exitCode, 0);
   assert.equal(await readFile(join(workspace, "ci-result"), "utf8"), "retained");
   console.log(`actual ${runtime} CI: ordinary Ubuntu image, DNS/egress, apt install, readonly plugin configuration and output workspace: passed`);
-} finally {
-  for (const container of [name, `${name}-rootfs`]) {
+} catch (error) { failures.push(error); }
+
+const cleanupFailures: unknown[] = [];
+for (const container of [name, `${name}-rootfs`]) {
+  try { await removeOwnedContainer(container); }
+  catch (error) { cleanupFailures.push(error); }
+}
+if (!cleanupFailures.length) {
+  try { await rm(root, { recursive: true, force: true }); }
+  catch (error) { cleanupFailures.push(error); }
+}
+if (cleanupFailures.length) throw new AggregateError([...failures, ...cleanupFailures], `native CI cleanup failed; disposable state retained at ${root}`);
+if (failures.length) throw failures[0];
+
+async function removeOwnedContainer(container: string): Promise<void> {
   const inspected = await runner.run("docker", ["container", "inspect", container, "--format", '{{.Id}}|{{index .Config.Labels "dim.verification"}}']);
-  if (inspected.exitCode === 0) {
-    const [id, owner] = inspected.stdout.trim().split("|");
-    if (owner !== name || !id || !/^[0-9a-f]{64}$/.test(id)) throw new Error("preserving unexpected QEMU verification container");
-    const removed = await runner.run("docker", ["container", "rm", "--force", "--volumes", id]);
-    assert.equal(removed.exitCode, 0, removed.stderr);
-  }
-  }
-  await rm(root, { recursive: true, force: true });
+  if (inspected.exitCode !== 0 && /No such (?:object|container)/i.test(inspected.stderr)) return;
+  assert.equal(inspected.exitCode, 0, inspected.stderr);
+  const [id, owner] = inspected.stdout.trim().split("|");
+  if (owner !== name || !id || !/^[0-9a-f]{64}$/.test(id)) throw new Error(`preserving unexpected verification container: ${container}`);
+  const removed = await runner.run("docker", ["container", "rm", "--force", "--volumes", id]);
+  assert.equal(removed.exitCode, 0, removed.stderr);
 }

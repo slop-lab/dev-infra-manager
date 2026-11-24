@@ -40,6 +40,7 @@ const base = new WorkspaceService(store, runtime, async () => { throw new Error(
 let service: Awaited<ReturnType<typeof configuredNativeGitBundleServer>> | undefined;
 const oldEnvironment = { DIM_MANAGED_STATE_ROOT: process.env.DIM_MANAGED_STATE_ROOT,
   DIM_NATIVE_CONTROL_PLANE_CONNECTION_FILE: process.env.DIM_NATIVE_CONTROL_PLANE_CONNECTION_FILE };
+const failures: unknown[] = [];
 try {
   const operator = path.join(root, "operator");
   await prepareControlPlane({ directory: operator, nativeGitImage: `registry.example/native@sha256:${"a".repeat(64)}`,
@@ -179,19 +180,24 @@ try {
     .then((response) => response.status === 200, () => false);
   assert.equal(remainsAuthorized, false);
   console.log("shared stop/start/recreate retains network+checkout+Git, discard immediately revokes broker: passed");
-} finally {
-  const cleanupFailures: unknown[] = [];
-  let remaining;
-  try { remaining = await store.read(name); }
-  catch (error) { if (!(error instanceof Error && error.name === "MissingRecordError")) cleanupFailures.push(error); }
-  if (remaining) { try { await base.discard(name); } catch (error) { cleanupFailures.push(error); } }
-  try { await service?.close(); } catch (error) { cleanupFailures.push(error); }
-  for (const [key, value] of Object.entries(oldEnvironment)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
-  if (cleanupFailures.length) throw new AggregateError(cleanupFailures, `native workspace cleanup failed; disposable state retained at ${root}`);
-  // Project readiness roots intentionally become readonly; restore only this disposable fixture for cleanup.
-  execFileSync("/usr/bin/chmod", ["-R", "u+rwX", root]);
-  await rm(root, { recursive: true, force: true });
+} catch (error) { failures.push(error); }
+
+const cleanupFailures: unknown[] = [];
+let remaining: WorkspaceRecord | undefined;
+try { remaining = await store.read(name); }
+catch (error) { if (!(error instanceof Error && error.name === "MissingRecordError")) cleanupFailures.push(error); }
+if (remaining) { try { await base.discard(name); } catch (error) { cleanupFailures.push(error); } }
+try { await service?.close(); } catch (error) { cleanupFailures.push(error); }
+for (const [key, value] of Object.entries(oldEnvironment)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+if (!cleanupFailures.length) {
+  try {
+    // Project readiness roots intentionally become readonly; restore only this disposable fixture for cleanup.
+    execFileSync("/usr/bin/chmod", ["-R", "u+rwX", root]);
+    await rm(root, { recursive: true, force: true });
+  } catch (error) { cleanupFailures.push(error); }
 }
+if (cleanupFailures.length) throw new AggregateError([...failures, ...cleanupFailures], `native workspace cleanup failed; disposable state retained at ${root}`);
+if (failures.length) throw failures[0];
 
 function object(value: unknown): Record<string, unknown> {
   assert(value !== null && typeof value === "object" && !Array.isArray(value));

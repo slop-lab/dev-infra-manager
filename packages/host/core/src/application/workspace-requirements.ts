@@ -1,10 +1,11 @@
 import { constants } from "node:fs";
-import { access, lstat, open, readFile } from "node:fs/promises";
+import { access, lstat, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { UserError, type AcquiredWorkspaceSource, type StreamingCommandRunner } from "../workspace.js";
 import { hostPluginHome } from "./host-plugins.js";
+import { readInstalledPluginJson, readInstalledPluginNames } from "./installed-plugin-metadata.js";
 
 import { exactPluginSpec, pluginSpecs, type RequiredPlugins } from "./workspace-plugin-specs.js";
 
@@ -28,19 +29,12 @@ async function declaredPlugins(directory: string): Promise<string[]> {
 
 export async function missingPlugins(specs: readonly string[], home = hostPluginHome()): Promise<string[]> {
   if (!specs.length) return [];
-  let manifest: unknown;
-  try { manifest = JSON.parse(await readFile(path.join(home, "plugins.json"), "utf8")); }
-  catch (error) { if (hasCode(error, "ENOENT")) return [...specs]; throw error; }
-  if (!object(manifest) || manifest.schemaVersion !== 1 || !Array.isArray(manifest.plugins)
-    || !manifest.plugins.every((name: unknown) => typeof name === "string")) throw new UserError("invalid installed DIM plugin manifest");
-  const enabled = new Set<unknown>(manifest.plugins);
+  const enabled = new Set(await readInstalledPluginNames(home));
   const missing: string[] = [];
   for (const spec of specs) {
     const { name, version } = exactPluginSpec(spec);
     if (!enabled.has(name)) { missing.push(spec); continue; }
-    let metadata: unknown;
-    try { metadata = JSON.parse(await readFile(path.join(home, "node_modules", ...name.split("/"), "package.json"), "utf8")); }
-    catch (error) { if (hasCode(error, "ENOENT")) { missing.push(spec); continue; } throw error; }
+    const metadata = await readInstalledPluginJson(path.join(home, "node_modules", ...name.split("/"), "package.json"));
     if (!object(metadata) || metadata.name !== name || metadata.version !== version) missing.push(spec);
   }
   return missing;

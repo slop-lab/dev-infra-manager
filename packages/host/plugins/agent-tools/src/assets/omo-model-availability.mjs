@@ -115,6 +115,8 @@ export function refreshOmoModelCatalog(executable, cacheHome = process.env.XDG_C
   const updatedAt = new Date().toISOString();
   for (const [name, value] of Object.entries({ "provider-models.json": { models, connected, updatedAt }, "connected-providers.json": { connected, updatedAt } })) {
     const target = join(directory, name), temporary = `${target}.${randomUUID()}`;
+    /** @type {{ error: unknown } | undefined} */
+    let failure;
     try {
       try {
         const info = lstatSync(target);
@@ -124,9 +126,15 @@ export function refreshOmoModelCatalog(executable, cacheHome = process.env.XDG_C
       }
       writeFileSync(temporary, JSON.stringify(value), { mode: 0o600, flag: "wx" });
       renameSync(temporary, target);
-    } finally {
-      try { unlinkSync(temporary); } catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
+    } catch (error) {
+      failure = { error };
     }
+    try {
+      unlinkSync(temporary);
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    }
+    if (failure !== undefined) throw failure.error;
   }
 }
 

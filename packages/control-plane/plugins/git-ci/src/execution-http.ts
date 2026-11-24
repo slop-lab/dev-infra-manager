@@ -16,6 +16,7 @@ import type { RepositoryExtensionContext } from "@slop-lab/dim-control-plane-plu
 
 type Input = { readonly config: GitCiConfig; readonly runtime: GitCiRuntime;
   readonly stateDirectory: string; readonly mutate: RepositoryExtensionContext["mutate"];
+  readonly readInMutationOrder: RepositoryExtensionContext["readInMutationOrder"];
   readonly read: RepositoryExtensionContext["read"]; readonly signal: AbortSignal;
   readonly now?: () => number };
 export type ExecutionHttpService = ReturnType<typeof createExecutionHttpService>;
@@ -43,17 +44,19 @@ export function createExecutionHttpService(input: Input) {
         const projectId = grantRequest?.event.projectId ?? match?.[1];
         const repositoryId = grantRequest?.event.repositoryId ?? match?.[2];
         if (projectId === undefined || repositoryId === undefined) throw new NativeGitBundleHttpError("execution selector is missing");
-        const result = await input.mutate({ projectId, repositoryId }, async () => {
+        const action = match?.[4];
+        const schedule = action === "read-lease" ? input.readInMutationOrder : input.mutate;
+        const result = await schedule({ projectId, repositoryId }, async () => {
           const runtime = { ...input.runtime, authoritativeTargetProofs: new Map() };
           if (grantRequest !== undefined) return authorizeExecution(runtime, grantRequest);
           const executionId = match?.[3];
-          const action = match?.[4];
           if (executionId === undefined || action === undefined) throw new NativeGitBundleHttpError("execution route is invalid");
           const grant = await readExecutionGrant(join(input.stateDirectory, projectId, `${repositoryId}.git`), executionId);
           if (grant === undefined || grant.event.projectId !== projectId || grant.event.repositoryId !== repositoryId) throw new ExecutionConflictError("execution was not found");
           if (action === "evidence") return recordExecutionEvidence(runtime, grant, body);
           z.object({}).strict().parse(body);
           await assertCurrentExecution(runtime, grant);
+          if (input.signal.aborted) throw new Error("execution authority is unavailable");
           prune();
           const username = `execution-${randomBytes(18).toString("hex")}`;
           const password = randomBytes(32).toString("base64url");
@@ -83,16 +86,21 @@ export function createExecutionHttpService(input: Input) {
       if (route.operation !== "read" || route.projectId !== lease.grant.event.projectId || !Object.hasOwn(lease.grant.descriptor.inputs, route.repositoryId)) {
         response.writeHead(403).end(); return true;
       }
+      let revalidated = false;
       try {
         await input.read(async () => {
           await assertCurrentExecution({ ...input.runtime, authoritativeTargetProofs: new Map() }, lease.grant);
+          revalidated = true;
           if (lease.expiresAt <= now()) { leases.delete(supplied.username); response.writeHead(401).end(); return; }
           await serveGitBackend({ config: { gitExecutable: input.runtime.gitExecutable, storageRoot: input.stateDirectory },
             identity: { role: "reader", username: "execution-reader" }, route, request, response });
         });
       } catch (error) {
         if (response.headersSent) response.destroy();
-        else response.writeHead(error instanceof RepositoryAccessError ? error.status : 409).end();
+        else if (error instanceof RepositoryAccessError) response.writeHead(error.status).end();
+        else if (!revalidated && (error instanceof ExecutionConflictError || error instanceof CandidateExecutionError || error instanceof AuthoritativeRepositoryError)) {
+          response.writeHead(409).end();
+        } else response.writeHead(503).end();
       }
       return true;
     }

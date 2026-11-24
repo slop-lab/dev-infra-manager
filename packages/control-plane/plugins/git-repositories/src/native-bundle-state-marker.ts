@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open, rename } from "node:fs/promises";
+import { parseNativeJson } from "./native-json.js";
 
 export type NativeGitBundleMarker = {
   readonly schemaVersion: 1;
@@ -31,13 +32,8 @@ export async function readNativeGitBundleMarker(
   try {
     const metadata = await handle.stat();
     if (!metadata.isFile()) throw new NativeGitBundleMarkerError("native Git bundle state marker must be a regular file");
-    let value: unknown;
-    try {
-      value = JSON.parse(await handle.readFile("utf8"));
-    } catch (error) {
-      if (error instanceof SyntaxError) throw new NativeGitBundleMarkerError("native Git bundle state marker is invalid");
-      throw error;
-    }
+    const value = parseNativeJson(await handle.readFile("utf8"),
+      () => new NativeGitBundleMarkerError("native Git bundle state marker is invalid"));
     if (!isRecord(value) || Object.keys(value).length !== 4
       || value.schemaVersion !== expected.schemaVersion || value.stateFormat !== expected.stateFormat
       || value.database !== expected.database || value.schemaManifestSha256 !== expected.schemaManifestSha256) {

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createHostRequest, decodeHostRequest, encodeHostRequest, parseCapabilities } from "@slop-lab/dim-contracts-cli-host";
+import { createHostRequest, decodeHostRequest, encodeHostRequest, parseCapabilities, parseWorkspaceEndpoint } from "@slop-lab/dim-contracts-cli-host";
 
 it("preserves arbitrary future command arguments independently of a host release", () => {
   const request = createHostRequest("command", { args: ["future-command", "--future-option", "", "--", "$(literal)"] });
@@ -13,4 +13,7 @@ it("rejects an unknown version before dispatching even malformed command input",
 });
 it("requires a pinned workspace identity on every TCP stream", () => {
   expect(() => decodeHostRequest(Buffer.from(JSON.stringify({ protocol: "dim.cli-host", version: 1, operation: "workspace.connect", input: { name: "reused", port: 3000 } })).toString("base64url"))).toThrow("Invalid DIM CLI/host operation");
+});
+it("rejects an endpoint status that only converts to a valid wire string", () => {
+  expect(() => parseWorkspaceEndpoint({ workspaceId: "workspace", runtimeStatus: ["running"] })).toThrow("invalid workspace endpoint");
 });

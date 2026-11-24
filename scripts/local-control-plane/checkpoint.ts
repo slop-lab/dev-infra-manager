@@ -37,11 +37,16 @@ function archiveArgs(image: string, directory: string, service: Service, restore
 }
 async function runArchive(runner: ControlPlaneDockerRunner, args: readonly string[], timeoutMilliseconds: number): Promise<void> {
   const name = `dim-local-checkpoint-${randomBytes(16).toString("hex")}`;
+  const failures: unknown[] = [];
   try { await runDocker(runner, [args[0]!, "--name", name, ...args.slice(1)], timeoutMilliseconds); }
-  finally {
+  catch (error) { failures.push(error); }
+  try {
     const cleanup = await runner.run({ args: ["container", "rm", "--force", name], timeoutMilliseconds: 10_000, maximumOutputBytes: 4096 });
-    if (cleanup.exitCode !== 0 && !cleanup.stderr.includes("No such container")) throw new Error("checkpoint helper termination is uncertain; recovery was stopped");
+    if (cleanup.exitCode !== 0 && !cleanup.stderr.includes("No such container")) throw new Error("checkpoint helper container could not be removed");
+  } catch (error) {
+    throw new AggregateError([...failures, error], "checkpoint helper termination is uncertain; recovery was stopped");
   }
+  if (failures.length) throw failures[0];
 }
 export async function checkpointVolumes(runner: ControlPlaneDockerRunner, image: string, directory: string): Promise<readonly VolumeCheckpoint[]> {
   const uid = process.geteuid?.(), gid = process.getegid?.();

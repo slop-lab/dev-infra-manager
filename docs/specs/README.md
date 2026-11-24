@@ -16,6 +16,7 @@ add features, while control-plane plugins own shared authority and coordination.
 | [Doctor](11-doctor-checks.md) | Base host inspection |
 | [Lifecycle](13-repo-workspace-lifecycle.md) | Workspace data and runtime transitions |
 | [Installer](14-installer-facade.md) | Preserved installer facade |
+| [Native Git push and protected promotion](native-git-push-and-promotion.md) | Ordinary branch pushes and protected branch requirements |
 
 [Configuration](03-configuration.md), [authority responsibilities](04-trust-lifecycle-capability-matrix.md)
 and [verification](12-verification.md) cover the shared architecture and optional

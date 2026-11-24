@@ -76,7 +76,8 @@ export async function configuredNativeGitBundleServer(options: NativeGitBundleSe
     const context: RepositoryExtensionContext = { runtime, stateDirectory: options.stateDirectory, extensionStateDirectory: join(options.stateDirectory, ".extensions"), signal: shutdown.signal, extensions, knownCredentials, reconcileProposals: async (projectId, repositoryId, refs) => { for (const attachment of attachments) await attachment.onProposals?.(projectId, repositoryId, refs); }, authorizeWorkspaceLease: (request, selector) => {
       if (workspaceWriteService === undefined) throw new Error("workspace lease authorization is unavailable");
       return workspaceWriteService.authorizeWorkspaceLease(request, selector);
-    }, available: () => !closed, serialize, mutate: mutations.mutate, read };
+    }, available: () => !closed, serialize, mutate: mutations.mutate,
+    readInMutationOrder: (scope, operation) => mutations.readInMutationOrder(scope, () => read(operation)), read };
     for (const factory of factories) {
       shutdown.signal.throwIfAborted();
       await privateExtensionDirectory(context.extensionStateDirectory);

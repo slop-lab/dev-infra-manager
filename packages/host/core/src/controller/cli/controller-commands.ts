@@ -76,7 +76,7 @@ controller.command("serve")
     let loaded: Awaited<ReturnType<typeof loadInstalledPlugins>> | undefined;
     let server: ReturnType<typeof configuredDimController> | undefined;
     let adminServer: ReturnType<typeof configuredDimAdminController> | undefined;
-    let shutdownReached = false;
+    let startupFailure: { error: unknown } | undefined;
     try {
       if (pidPath) {
         await mkdir(path.dirname(pidPath), { recursive: true });
@@ -125,29 +125,31 @@ controller.command("serve")
         console.log(`DIM controller listening on http://${flags.host}:${flags.port}`);
       }
       await Promise.race([once(process, "SIGINT"), once(process, "SIGTERM"), stopRequested]);
-      shutdownReached = true;
-    } finally {
-      let cleanupError: unknown;
-      try {
-        await closeControllerServers([server, adminServer]);
-        if (!await disposeControllerPlugins(loaded?.registered)) {
-          cleanupError ??= new UserError("controller plugins did not dispose within the shutdown deadline");
-        }
-      } catch (error) {
-        cleanupError = error;
-      } finally {
-        if (ownsPid && pidPath && await pidFileOwnedByCurrentProcess(pidPath)) {
-          if (flags.socket) await rm(flags.socket, { force: true });
-          if (adminSocket) await rm(adminSocket, { force: true });
-          await rm(pidPath, { force: true });
-        }
-      }
-      if (shutdownReached) {
-        if (cleanupError !== undefined) console.error(cleanupError);
-        process.exit(cleanupError === undefined ? 0 : 1);
-      }
-      if (cleanupError !== undefined) throw cleanupError;
+    } catch (error) {
+      startupFailure = { error };
     }
+
+    let cleanupFailure: { error: unknown } | undefined;
+    try {
+      await closeControllerServers([server, adminServer]);
+      if (!await disposeControllerPlugins(loaded?.registered)) {
+        cleanupFailure = { error: new UserError("controller plugins did not dispose within the shutdown deadline") };
+      }
+    } catch (error) {
+      cleanupFailure = { error };
+    } finally {
+      if (ownsPid && pidPath && await pidFileOwnedByCurrentProcess(pidPath)) {
+        if (flags.socket) await rm(flags.socket, { force: true });
+        if (adminSocket) await rm(adminSocket, { force: true });
+        await rm(pidPath, { force: true });
+      }
+    }
+    if (startupFailure === undefined) {
+      if (cleanupFailure !== undefined) console.error(cleanupFailure.error);
+      process.exit(cleanupFailure === undefined ? 0 : 1);
+    }
+    if (cleanupFailure !== undefined) throw cleanupFailure.error;
+    throw startupFailure.error;
   });
 }
 

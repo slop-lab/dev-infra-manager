@@ -9,3 +9,5 @@
   Generate provider timeouts accepted by pinned OpenCode, preserving explicit
   user deadlines and model selections so configuration loading does not reject
   the attached route.
+- Report the requested host issuer, project, and route when the router denies a
+  principal operation with HTTP 403, without exposing the upstream response.

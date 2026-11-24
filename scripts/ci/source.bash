@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if (( $# > 1 )) || { (( $# == 1 )) && [[ "$1" != --quality ]]; }; then
+  printf 'usage: source.bash [--quality]\n' >&2
+  exit 2
+fi
+
 # The runner starts the verified script copy in its repository checkout.
 repository_root="$(pwd -P)"
 # Tools belong to this disposable job, not the host or a Project runner image.
@@ -42,6 +47,9 @@ if [[ "$(source_git rev-parse --is-inside-work-tree 2>/dev/null || true)" != tru
   source_git init --quiet --initial-branch=main
   source_git add --force --all
   source_git -c user.name=dim-source-ci -c user.email=source-ci@invalid commit --quiet --message source-ci-snapshot
+fi
+if [[ "${1:-}" == --quality ]]; then
+  node "$repository_root/scripts/checks/check-quality.ts" --full
 fi
 pnpm install --frozen-lockfile
 pnpm run workspace:build

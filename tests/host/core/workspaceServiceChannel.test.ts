@@ -97,6 +97,21 @@ it("closes the owned guest listener when the stdio channel ends", async () => {
   await expect(fetch(`${fx.endpoint}/services/fixture/read`)).rejects.toThrow();
 });
 
+it("does not start a guest helper for an already cancelled channel", async () => {
+  const calls: string[][] = [];
+  const channel = openWorkspaceServiceChannel({
+    exec: async (command) => { calls.push(command); return 0; },
+    current: async () => true,
+    resolve: async () => undefined,
+    signal: AbortSignal.abort(),
+    token: randomBytes(32).toString("base64url"),
+    port: 0
+  });
+  await expect(channel.ready).rejects.toThrow(/cancelled before opening/);
+  await channel.close();
+  expect(calls).toEqual([]);
+});
+
 it("cleans an owned channel whose random token begins with an option prefix", async () => {
   const fx = await fixture(undefined, "-".repeat(43));
   await expect(fx.channel.close()).resolves.toBeUndefined();

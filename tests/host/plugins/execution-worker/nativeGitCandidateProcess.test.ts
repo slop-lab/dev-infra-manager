@@ -52,10 +52,11 @@ async function fixture(timeoutMilliseconds = 30_000) {
   const temporaryRoot = join(native.root, "reader");
   await mkdir(temporaryRoot, { mode: 0o700 });
   const controller = new AbortController();
+  const diagnostics = new NativeOutputCollector(8192, () => {});
   const git = await openDisposableGit({ executable: "/usr/bin/git", temporaryRoot, objectFormat: "sha1",
-    username: "fixture-reader", password: "fixture-reader-password", timeoutMilliseconds }, controller.signal);
+    username: "fixture-reader", password: "fixture-reader-password", timeoutMilliseconds, diagnostics: diagnostics.stderr }, controller.signal);
   cleanups.push(async () => { controller.abort(); await git.close(); });
-  return { native, git, controller, temporaryRoot };
+  return { native, git, controller, temporaryRoot, diagnostics };
 }
 
 it("accepts a real Git response delayed beyond ten seconds within the process deadline", { timeout: 30_000 }, async () => {
@@ -107,25 +108,46 @@ it.each(["deadline", "cancel"] as const)("stops a stalled real Git request on %s
 
 
 it.each([
-  [401, "candidate-read-auth-denied"],
-  [403, "candidate-read-auth-denied"],
-  [503, "candidate-read-transport-failed"],
-  [404, "candidate-read-failed"]
-] as const)("publishes a bounded diagnosis for real Git HTTP %i without retaining stderr", async (status, code) => {
+  ["discovery", 401, "candidate-read-auth-denied", undefined],
+  ["discovery", 403, "candidate-read-auth-denied", { kind: "http", request: "discovery", status: 403 }],
+  ["discovery", 503, "candidate-read-transport-failed", { kind: "http", request: "discovery", status: 503 }],
+  ["discovery", 404, "candidate-read-failed", { kind: "repository-not-found" }],
+  ["discovery", 409, "candidate-read-failed", { kind: "http", request: "discovery", status: 409 }],
+  ["rpc", 409, "candidate-read-failed", { kind: "http", request: "rpc", status: 409 }],
+  ["rpc", "malformed", "candidate-read-failed", { kind: "invalid-protocol" }]
+] as const)("retains only a closed diagnostic for real Git %s failure %s", async (stage, status, code, remoteFailure) => {
   const f = await fixture();
-  const endpoint = await listening(createServer((_request, response) => {
-    response.writeHead(status, { "www-authenticate": 'Basic realm="private-realm"' }).end("private-response-body");
+  const requests: Array<string | undefined> = [];
+  const endpoint = await listening(createServer((request, response) => {
+    requests.push(request.method);
+    request.resume();
+    if (stage === "rpc" && request.method === "GET") {
+      // A valid smart-HTTP v2 advertisement makes the protected-head probe issue ls-refs via POST.
+      response.writeHead(200, { "content-type": "application/x-git-upload-pack-advertisement" }).end("000eversion 2\n0013ls-refs=unborn\n0000");
+    } else if (status === "malformed") {
+      response.writeHead(200, { "content-type": "application/x-git-upload-pack-result" }).end("LEAK-private-response-body");
+    } else {
+      response.writeHead(status, { "www-authenticate": 'Basic realm="private-realm"' }).end("private-response-body");
+    }
   }));
   const error: unknown = await f.git.runAuthenticated(["ls-remote", "--refs",
     `${endpoint}/private-repository-name.git`, "refs/heads/main"], 4096, f.controller.signal)
     .catch((failure: unknown) => failure);
+  if (stage === "rpc") expect(requests).toEqual(["GET", "POST"]);
   expect(error).toBeInstanceOf(NativeGitProcessError);
   expect(candidateFailureCode(error)).toBe(code);
   expect(error).toMatchObject({ message: "native Git operation failed" });
-  const serialized = JSON.stringify(error);
-  for (const secret of ["private-realm", "private-response-body", "private-repository-name", endpoint,
-    "fixture-reader", "fixture-reader-password"]) expect(serialized).not.toContain(secret);
   expect(error).not.toHaveProperty("cause");
+  const diagnostic = f.diagnostics.result().stderr.toString();
+  const finish = JSON.parse(diagnostic.trim().split("\n").at(-1)!);
+  expect(finish).toMatchObject({ phase: "protected-head", event: "finish", status: "failure", exitCode: 128, stdoutBytes: 0 });
+  expect(finish.remoteFailure).toEqual(remoteFailure);
+  const serialized = JSON.stringify(error);
+  for (const secret of ["LEAK", "private-realm", "private-response-body", "private-repository-name", endpoint,
+    "fixture-reader", "fixture-reader-password"]) {
+    expect(serialized).not.toContain(secret);
+    expect(diagnostic).not.toContain(secret);
+  }
 });
 
 it("distinguishes a real Git transport disconnect from authentication denial", async () => {

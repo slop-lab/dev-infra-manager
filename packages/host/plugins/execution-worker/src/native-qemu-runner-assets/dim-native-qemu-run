@@ -24,19 +24,21 @@ if [ "$memory_mib" -lt 1 ]; then
   exit 64
 fi
 
+# Report only unused guest pages; no balloon target changes the guest allocation.
 set +e
 qemu-system-x86_64 \
   -machine q35,accel=kvm -cpu host -smp "$cpus" -m "${memory_mib}M" \
   -nodefaults -no-reboot -display none -serial stdio \
   -kernel /opt/dim/vmlinuz -initrd /opt/dim/initramfs.gz \
-  -append "console=ttyS0 quiet loglevel=0 panic=-1 dim.pids=$pids" \
+  -append "console=ttyS0 quiet loglevel=0 panic=-1 dim.pids=$pids dim.free_page_reporting=1" \
   -device virtio-rng-pci \
   -netdev user,id=jobnet -device virtio-net-pci,netdev=jobnet \
   -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -fsdev local,id=job,path=/run/dim/job,security_model=none,readonly=on \
   -device virtio-9p-pci,fsdev=job,mount_tag=job \
   -fsdev local,id=workspace,path=/run/dim/workspace,security_model=mapped-xattr \
-  -device virtio-9p-pci,fsdev=workspace,mount_tag=workspace
+  -device virtio-9p-pci,fsdev=workspace,mount_tag=workspace \
+  -device virtio-balloon-pci,free-page-reporting=on
 status=$?
 set -e
 [ "$status" -eq 85 ] && exit 0

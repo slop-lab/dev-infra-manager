@@ -13,6 +13,7 @@ import { ensureWorkspaceIntegration } from "./workspace-composition.js";
 import { openWorkspaceServiceChannel } from "../workspace/serviceChannel.js";
 import { maintainWorkspaceServiceChannel } from "../workspace/serviceChannelReconnect.js";
 import { workspaceServiceEndpoint, workspaceServicePort } from "../workspace/serviceEndpoint.js";
+import { workspaceAgentCommand } from "./workspace-agent-launch.js";
 import { privateJson, parseStoredConfiguration, parseConfiguration, workspaceAgentGeneration, type AgentConfiguration, type StoredAgentConfiguration } from "./workspace-agent-state.js";
 import { workspaceDiscovery } from "./workspace-discovery.js";
 import { prepareWorkspaceReadiness } from "./workspace-readiness.js";
@@ -60,11 +61,10 @@ async function prepareWorkspaceAgent(record: WorkspaceRecord, context: AgentHost
       }
       const module = fileURLToPath(import.meta.url);
       const script = path.join(path.dirname(module), `workspace-agent-process${path.extname(module)}`);
+      const { executable, args } = await workspaceAgentCommand(record.id, script, file);
       const log = await open(path.join(root, "service.log"), "a", 0o600);
       try {
-        const child = spawn(process.execPath, [...process.execArgv, script, file], {
-          detached: true, stdio: ["ignore", log.fd, log.fd], env: process.env
-        });
+        const child = spawn(executable, args, { detached: true, stdio: ["ignore", log.fd, log.fd] });
         let failure: Error | undefined;
         child.on("error", (error) => { failure = error; }); child.unref();
         for (let attempt = 0; attempt < 100; attempt++) {

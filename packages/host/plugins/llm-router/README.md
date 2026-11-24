@@ -23,6 +23,12 @@ dim llm attach development --config /home/operator/.config/dim/llm-host/gateway.
   --project application --route default
 ```
 
+A principal issue denial (HTTP 403) reports the host issuer, project and route
+from the attach request. Ask the router operator to verify the exact
+`hostIssuers[].projects[].routeIds` grant on the configured control plane.
+Seeing a project through `dim llm-router` proves only that the separate operator
+connection can read it, not that the host issuer can attach to it.
+
 Attach checks that the actual workspace is initialized and running and fences delivery by immutable UUID. Its guest token authenticates only to the local gateway, never directly to CP. CP principal tokens and the scoped issuer key stay private on the host. Every gateway request checks local workspace identity and running state; active streams abort when the workspace stops, disappears or its name is reused. The gateway does not impose a separate connection-count cap; request concurrency
 is governed by the control-plane policy. All six service/project limits default
 to `null` (unlimited); no extra gateway upload-size or request-duration cap is applied.
@@ -151,6 +157,43 @@ state. It is diagnostic metadata, not authorization, idempotency or a quota bypa
 it is not forwarded upstream. Existing ledger history/schema is preserved.
 Successful file output without matching scoped request accounting is not evidence
 that the DIM router handled model execution.
+
+## Stage an automatic-attachment enrollment
+
+When the deployed host plugin supports automatic attachment, use the DIM source
+checkout and Node 24 or 26 to stage a matching control-plane issuer grant and
+host source mapping:
+
+```sh
+node scripts/stage-llm-router-enrollment.ts \
+  --router /home/operator/.config/dim/llm/router.json \
+  --gateway /home/operator/.config/dim/llm-host/gateway.json \
+  --issuer development-host --project application --route default \
+  --source dim://example/settings --stage-parent /home/operator/.local/state/dim
+```
+
+Use the **exact acquired `source.url`**, not the requested clone URL. For a
+managed Project it is `dim://PROJECT/CONFIG_REPOSITORY`, which can differ from
+the selected working repository. Git URL spellings and canonical local paths
+are matched literally; the script does not add aliases. Only enroll sources
+whose configuration is trusted.
+
+The tool checks that the issuer exists on the control plane and matches the
+gateway, that the route already exists, and that the exact source is not mapped
+to another gateway, LLM project, or route. Existing inputs must be owned
+mode-`0600` regular files. The host policy is read from
+`llm-router-auto-attach.json` in the gateway's `workspaceStateRoot`; if absent,
+the staged policy starts with just the declared source.
+Choose an existing staging parent owned by the operator and not writable by
+group or others.
+
+The only output on success is the path of a new private directory containing
+`router.json` and `llm-router-auto-attach.json`. No live configuration, service,
+or workspace is changed. Review the two files locally, confirm the live
+inputs have not changed since staging, and verify the LLM project's own policy
+allows the route. Activate the router config first, scheduling the router
+restart so active requests are not interrupted, then install the host policy
+in `workspaceStateRoot`. Retain mode `0600` and the owner on both live files.
 
 ## Verify the OpenCode configuration consumer
 

@@ -28,7 +28,7 @@ describe("disposable multi-repository workspace runtime", () => {
   it.skipIf(!required && !image)("seeds independent Git checkouts and retains selected layout across Sysbox recreation", async () => {
     if (!image) throw new Error("provide an already reviewed local DIM_NATIVE_MULTI_REPOSITORY_IMAGE");
     const root = await mkdtemp(join(tmpdir(), "dim-multi-repository-runtime-"));
-    const managed = join(root, "managed"); await mkdir(managed, { mode: 0o700 });
+    const managed = join(root, "managed");
     const runner = new ProcessRunner(), runtime = new ContainerWorkspaceRuntime(runner), store = new WorkspaceStore(join(root, "workspaces"));
     const lifecycle = new WorkspaceService(store, runtime, async () => { throw new Error("recreation must not acquire source"); });
     const names = [`multi-repo-${randomUUID().slice(0, 8)}`, `public-only-${randomUUID().slice(0, 8)}`];
@@ -36,7 +36,7 @@ describe("disposable multi-repository workspace runtime", () => {
       DIM_NATIVE_CONTROL_PLANE_CONNECTION_FILE: process.env.DIM_NATIVE_CONTROL_PLANE_CONNECTION_FILE,
       NODE_OPTIONS: process.env.NODE_OPTIONS, TSX_TSCONFIG_PATH: process.env.TSX_TSCONFIG_PATH };
     const checkoutSources = new Map<string, string>();
-    let cleanupSafe = true;
+    const failures: unknown[] = [];
     const channels: ReturnType<typeof openWorkspaceServiceChannel>[] = [];
     const connectServices = async (record: WorkspaceRecord) => {
       const attachment = await readNativeWorkspaceAttachment(nativeWorkspaceAttachmentFile(managed, record.id));
@@ -48,6 +48,7 @@ describe("disposable multi-repository workspace runtime", () => {
       channels.push(channel); await channel.ready;
     };
     try {
+      await mkdir(managed, { mode: 0o700 });
       const inspected = await runner.run("docker", ["image", "inspect", image, "--format", "{{.Id}}"]);
       expect(inspected.exitCode, inspected.stderr).toBe(0);
       expect(inspected.stdout.trim()).toMatch(/^sha256:[a-f0-9]{64}$/);
@@ -133,18 +134,38 @@ describe("disposable multi-repository workspace runtime", () => {
       expect(await guest(publicOnly, ["sh", "-ceu", "test ! -e /workspace/private; test ! -e /workspace/public/expected-public-version.txt; ls -A /workspace"])).toBe("public");
       expect(await guest(publicOnly, ["bash", ".dim/ci/jobs/source.bash"])).toBe("native-multiple-public-ok");
       expect(validatedConfigurations).toBe(2);
-    } finally {
-      await Promise.allSettled(channels.map((channel) => channel.close()));
-      for (const record of await store.list()) {
-        try { await lifecycle.discard(record.name, record.id); }
-        catch (error) { cleanupSafe = false; console.error(`preserved owned fixture state at ${root}`, error); }
+    } catch (error) { failures.push(error); }
+    await cleanup();
+    if (failures.length) throw failures[0];
+
+    async function cleanup(): Promise<void> {
+      const cleanupFailures: unknown[] = [];
+      for (const result of await Promise.allSettled(channels.map(async (channel) => channel.close()))) {
+        if (result.status === "rejected") cleanupFailures.push(result.reason);
       }
-      await cleanupFinalizeFixtures();
+      const workspaceFailures = await discardWorkspaces();
+      cleanupFailures.push(...workspaceFailures);
+      try { await cleanupFinalizeFixtures(); } catch (error) { cleanupFailures.push(error); }
       for (const [key, value] of Object.entries(previous)) {
         if (value === undefined) delete process.env[key]; else process.env[key] = value;
       }
-      if (cleanupSafe) await rm(root, { recursive: true, force: true });
-      else throw new Error(`owned workspace cleanup could not be confirmed; fixture preserved at ${root}`);
+      if (!workspaceFailures.length) {
+        try { await rm(root, { recursive: true, force: true }); }
+        catch (error) { cleanupFailures.push(error); }
+      }
+      if (cleanupFailures.length) throw new AggregateError([...failures, ...cleanupFailures], workspaceFailures.length
+        ? `owned workspace cleanup could not be confirmed; fixture preserved at ${root}` : `multi-repository fixture cleanup failed at ${root}`);
+    }
+
+    async function discardWorkspaces(): Promise<unknown[]> {
+      const errors: unknown[] = [];
+      try {
+        for (const record of await store.list()) {
+          try { await lifecycle.discard(record.name, record.id); }
+          catch (error) { errors.push(error); }
+        }
+      } catch (error) { errors.push(error); }
+      return errors;
     }
   }, 300_000);
 });

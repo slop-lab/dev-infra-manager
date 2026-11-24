@@ -48,7 +48,13 @@ export function createLlmRouterClient(connectionFile: string, options: { signal?
         const failure = response.status >= 400 && response.status < 500
           ? new LlmRouterRejectedError(response.status, response.status === 401 ? "llm_router_authentication_failed" : response.status === 403 ? "llm_router_permission_denied" : "llm_router_operation_rejected")
           : new LlmRouterResultUnavailableError();
-        try { await response.body?.cancel(); } finally { throw failure; }
+        // The HTTP status takes precedence if body cancellation fails.
+        try {
+          await response.body?.cancel();
+        } catch {
+          throw failure;
+        }
+        throw failure;
       }
       try {
         const reader = response.body?.getReader(); if (!reader) throw new LlmRouterResultUnavailableError();

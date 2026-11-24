@@ -66,7 +66,7 @@ export function prepareGitCi(config: import("./config.js").GitCiConfig, options:
           httpClient: options.httpClient ?? createNodeNativeGitAdmissionHttpClient(), serialize: context.serialize,
           ...(options.deliveryFaults === undefined ? {} : { deliveryFaults: options.deliveryFaults }) });
         const execution = createExecutionHttpService({ config, runtime, stateDirectory: context.stateDirectory,
-          mutate: context.mutate, read: context.read, signal: context.signal,
+          mutate: context.mutate, readInMutationOrder: context.readInMutationOrder, read: context.read, signal: context.signal,
           ...(options.now === undefined ? {} : { now: options.now }) });
         context.signal.addEventListener("abort", () => { dispatcher.stop(); execution.close(); }, { once: true });
         const attachedRuntime = runtime;

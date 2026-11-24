@@ -5,6 +5,7 @@ import {
   nativeImportedRootPolicySchema,
   type NativeImportedRootPolicy
 } from "./native-imported-root-policy.js";
+import { parseNativeJson } from "./native-json.js";
 
 const identifier = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/);
 const hostIdentifier = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,127}$/);
@@ -124,20 +125,7 @@ export function parseNativeProjectRootImportRow(row: unknown): NativeProjectRoot
   if (!result.success) {
     throw new NativeProjectRootImportStateError("native Project root import intent row is invalid", { cause: result.error });
   }
-  let parsedPolicy: unknown;
-  try {
-    parsedPolicy = JSON.parse(result.data.policyJson);
-  } catch (error) {
-    if (error instanceof SyntaxError) {
-      throw new NativeProjectRootImportStateError("native Project root import intent policy is invalid", { cause: error });
-    }
-    throw error;
-  }
-  let policy: NativeImportedRootPolicy;
-  try { policy = parseAuthoritativeImportedRootPolicy(parsedPolicy); }
-  catch (error) {
-    throw new NativeProjectRootImportStateError("native Project root import intent policy is invalid", { cause: error });
-  }
+  const policy = parseStoredPolicy(result.data.policyJson);
   const policyJson = JSON.stringify(policy);
   const policyDigest = createHash("sha256").update(policyJson, "utf8").digest("hex");
   if (result.data.protectedRef !== policy.protectedRef || result.data.policyJson !== policyJson
@@ -145,10 +133,7 @@ export function parseNativeProjectRootImportRow(row: unknown): NativeProjectRoot
     throw new NativeProjectRootImportStateError("native Project root import intent policy binding is invalid");
   }
   if (result.data.phase === "intent") {
-    if (result.data.bundleDigest !== null || result.data.bundleSize !== null) {
-      throw new NativeProjectRootImportStateError("native Project root import phase binding is invalid");
-    }
-    if (result.data.resolvedTree !== null) {
+    if (result.data.bundleDigest !== null || result.data.bundleSize !== null || result.data.resolvedTree !== null) {
       throw new NativeProjectRootImportStateError("native Project root import phase binding is invalid");
     }
     return { ...result.data, policy, policyDigest, bundleDigest: null, bundleSize: null,
@@ -169,6 +154,16 @@ export function parseNativeProjectRootImportRow(row: unknown): NativeProjectRoot
   }
   return { ...result.data, policy, policyDigest, bundleDigest: result.data.bundleDigest,
     bundleSize: result.data.bundleSize, resolvedTree: result.data.resolvedTree, phase: result.data.phase };
+}
+
+function parseStoredPolicy(text: string): NativeImportedRootPolicy {
+  const value = parseNativeJson(text,
+    (cause) => new NativeProjectRootImportStateError("native Project root import intent policy is invalid", { cause }));
+  try {
+    return parseAuthoritativeImportedRootPolicy(value);
+  } catch (cause) {
+    throw new NativeProjectRootImportStateError("native Project root import intent policy is invalid", { cause });
+  }
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {

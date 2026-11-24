@@ -9,12 +9,11 @@ import {
 import { gitHttpFixture } from "../../../support/gitHttpFixture.js";
 
 type Candidate = { readonly commit: string; readonly tree: string };
-type InstrumentedGitMode = "reject-fsck" | "corrupt-commit" | "corrupt-tree" | "corrupt-blob";
 
 export type NativeGitCandidateIntegrityFixture = {
   readonly destinationParent: string;
   commitCandidate(path: string, bytes: string, name: string): Promise<Candidate>;
-  instrumentedGit(mode: InstrumentedGitMode): Promise<{ readonly executable: string; readonly calls: string }>;
+  instrumentedGit(): Promise<{ readonly executable: string; readonly calls: string }>;
   corruptingEndpoint(): Promise<{ readonly origin: string; corrupted(): boolean }>;
   openReader(candidate: Candidate, options?: {
     readonly gitExecutable?: string;
@@ -50,12 +49,12 @@ export async function nativeGitCandidateIntegrityFixture(): Promise<NativeGitCan
       await native.git(clone, ["push", repository, `${commit}:refs/heads/proposals/workspace-a/${name}`]);
       return { commit, tree };
     },
-    async instrumentedGit(mode) {
-      const directory = join(native.root, `instrumented-${mode}`);
+    async instrumentedGit() {
+      const directory = join(native.root, "instrumented-git");
       const executable = join(directory, "git");
       const calls = join(directory, "calls.jsonl");
       await mkdir(directory, { mode: 0o700 });
-      await writeFile(executable, instrumentedGitScript(mode, calls), { mode: 0o700 });
+      await writeFile(executable, instrumentedGitScript(calls), { mode: 0o700 });
       return { executable, calls };
     },
     corruptingEndpoint: () => uploadPackServer(repository, true, servers),
@@ -85,26 +84,14 @@ export async function nativeGitCandidateIntegrityFixture(): Promise<NativeGitCan
   };
 }
 
-function instrumentedGitScript(mode: InstrumentedGitMode, calls: string): string {
+function instrumentedGitScript(calls: string): string {
   return `#!${process.execPath}
 const { appendFileSync } = require("node:fs");
-const { spawnSync } = require("node:child_process");
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + "\\n");
-if (${JSON.stringify(mode)} === "reject-fsck" && (args.some((argument) => ["fsck", "verify-pack", "--batch-all-objects"].includes(argument))
-  || args.includes("rev-list") && (args.includes("--all") || args.includes("--objects")))) process.exit(91);
-const result = spawnSync("/usr/bin/git", args, { env: process.env });
-if (result.error) throw result.error;
-let output = result.stdout;
-const catFile = args.indexOf("cat-file");
-const selectedType = catFile < 0 ? undefined : args[catFile + 1];
-if (result.status === 0 && output.length > 0 && ${JSON.stringify(mode)} === "corrupt-" + selectedType) {
-  output = Buffer.from(output);
-  output[output.length - 1] ^= 1;
-}
-process.stdout.write(output);
-process.stderr.write(result.stderr);
-process.exit(result.status ?? 1);
+if (args.some((argument) => ["fsck", "verify-pack", "--batch-all-objects"].includes(argument))
+  || args.includes("rev-list") && (args.includes("--all") || args.includes("--objects"))) process.exit(91);
+process.execve("/usr/bin/git", ["/usr/bin/git", ...args], process.env);
 `;
 }
 

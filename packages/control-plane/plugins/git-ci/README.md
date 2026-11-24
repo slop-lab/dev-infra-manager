@@ -77,11 +77,18 @@ changes also require approval again.
 
 The existing execution endpoints issue grants, short-lived read leases and
 accept bounded result evidence. A read lease is restricted to its Project and
-exact selected repositories. Every Git request revalidates the current reviewed
-snapshot and attempt. The merge quality guard checks the current plan and each
-required successful result while the repository authority gate is held. It
-returns evidence references to merge-policy, which retains final protected-ref
-CAS authority.
+exact selected repositories. Issuing one reads the current grant under repository
+ordering and stores only an in-memory credential; it does not enter the mutation
+path used for persisting grants and evidence. Every Git request revalidates the
+current reviewed snapshot and attempt. The merge quality guard checks the
+current plan and each required successful result while the repository authority
+gate is held. It returns evidence references to merge-policy, which retains
+final protected-ref CAS authority.
+
+For the execution Git route, a detected stale source or attempt returns `409`;
+an otherwise unclassified backend or service failure before headers returns
+`503`. Typed repository errors retain their status. Neither response carries
+private error text or grants authority to retry or publish evidence.
 
 Plans, grants, results and delivery markers are private control-plane records
 inside the owned repository directories; CI result logs stay in the CI service.

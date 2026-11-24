@@ -20,6 +20,7 @@ export function createQemuBackend(routing?: HostExecutionRouting): ExecutionBack
     const signal = AbortSignal.any([input.signal, timeout, stop.signal]);
     const output = new NativeOutputCollector(Number(descriptor.bounds.outputBytes), () => stop.abort(), join(input.root, "output"));
     let completion: ExecutionResult["completion"] = { kind: "executor-failure", code: "execution-failed" };
+    let diagnosticFailure: { error: unknown } | undefined;
     try {
       await acquisitionOperation("runner-image", () => prepareExecutionImage(input.runner, descriptor.runnerBaseImage, signal), output.stderr);
       // One exact digest needs one normal pull/RepoDigest validation per attempt.
@@ -80,8 +81,16 @@ export function createQemuBackend(routing?: HostExecutionRouting): ExecutionBack
       const exitCode = /^(?:0|[1-9][0-9]{0,2})\n?$/.test(waited.stdout) ? Number(waited.stdout.trim()) : -1;
       completion = waited.exitCode === 0 && logs === 0 && exitCode >= 0 && exitCode <= 255
         ? { kind: "exited", exitCode } : { kind: "executor-failure", code: "supervisor-observer-failed" };
-    } catch (error) { writeAcquisitionDiagnostic(output.stderr, error, candidateFailureCode(error)); completion = { kind: "executor-failure", code: candidateFailureCode(error) ?? "qemu-execution-failed" }; }
-    finally { if (!await cleanupQemu(input.runner, input.grant)) throw new Error("owned QEMU cleanup is uncertain"); }
+    } catch (error) {
+      try {
+        writeAcquisitionDiagnostic(output.stderr, error, candidateFailureCode(error));
+        completion = { kind: "executor-failure", code: candidateFailureCode(error) ?? "qemu-execution-failed" };
+      } catch (reportingError) {
+        diagnosticFailure = { error: reportingError };
+      }
+    }
+    if (!await cleanupQemu(input.runner, input.grant)) throw new Error("owned QEMU cleanup is uncertain");
+    if (diagnosticFailure !== undefined) throw diagnosticFailure.error;
     if (input.signal.aborted) completion = { kind: "cancelled" };
     else if (output.exceeded) completion = { kind: "output-limit-exceeded" };
     else if (timeout.aborted) completion = { kind: "timed-out" };

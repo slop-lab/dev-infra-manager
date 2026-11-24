@@ -23,7 +23,8 @@ it.each(["transport", "timeout", "cancel"] as const)("retains closed Git acquisi
     { component: "candidate-acquisition", phase: "candidate-fetch", event: "start" },
     { component: "candidate-acquisition", phase: "candidate-fetch", event: "finish", status: "failure", timeoutMilliseconds,
       elapsedMilliseconds: expect.any(Number), stdoutBytes: 0, stderrBytes: expect.any(Number), exitCode: mode === "transport" ? 128 : null,
-      ...(mode === "transport" ? {} : { termination: mode === "timeout" ? "timeout" : "aborted" }) },
+      ...(mode === "transport" ? { remoteFailure: { kind: "http", request: "discovery", status: 503 } }
+        : { termination: mode === "timeout" ? "timeout" : "aborted" }) },
     { component: "candidate-acquisition", phase: "candidate-acquisition", event: "finish", status: "failure", elapsedMilliseconds: expect.any(Number) },
     { component: "candidate-acquisition", phase: "candidate-fetch", code: expected },
   ]);

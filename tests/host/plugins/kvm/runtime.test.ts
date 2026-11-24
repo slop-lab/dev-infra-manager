@@ -10,15 +10,17 @@ const image = process.env.DIM_TEST_KVM_IMAGE, parent = process.env.DIM_TEST_KVM_
 const required = process.env.DIM_VM_ACCEPTANCE_REQUIRED === "1";
 it.skipIf(!required && (!image || !parent || !probe))("prepares KVM without sudo and retains actual guest KVM access across restart/recreation", async () => {
   if (!image || !parent || !probe) throw new Error("reviewed local image, dev-enabled private fixture parent and static KVM ioctl probe are required");
-  const root = await mkdtemp(join(parent, "kvm-runtime-")), runner = new ProcessRunner();
   const original = await lstat("/dev/kvm"), record = workspaceRecord(`kvm-${randomUUID()}`, { initialized: false, image, runtime: "container-kvm" });
   const runtimeFactory = hostPlugin.runtime;
   if (!runtimeFactory) throw new Error("KVM runtime is missing");
-  const source = join(root, "checkout"); await mkdir(source);
-  await runner.run("git", ["init", source]);
-  await copyFile(probe, join(source, "kvm-probe")); await chmod(join(source, "kvm-probe"), 0o755);
+  const root = await mkdtemp(join(parent, "kvm-runtime-")), runner = new ProcessRunner();
+  const source = join(root, "checkout");
   let runtime: Awaited<ReturnType<typeof runtimeFactory.create>> | undefined;
+  const failures: unknown[] = [];
   try {
+    await mkdir(source);
+    await runner.run("git", ["init", source]);
+    await copyFile(probe, join(source, "kvm-probe")); await chmod(join(source, "kvm-probe"), 0o755);
     const device = await configureKvm(root, runner, image);
     expect(await configureKvm(root, runner, image)).toBe(device);
     runtime = await runtimeFactory.create({ stateRoot: root, runner, cleanupRunner: runner });
@@ -42,9 +44,13 @@ it.skipIf(!required && (!image || !parent || !probe))("prepares KVM without sudo
     }
     const after = await lstat("/dev/kvm");
     expect({ inode: after.ino, mode: after.mode, uid: after.uid, gid: after.gid }).toEqual({ inode: original.ino, mode: original.mode, uid: original.uid, gid: original.gid });
-  } finally {
-    try { await runtime?.remove(record, { keepData: false }); }
-    catch (error) { throw new Error(`KVM runtime cleanup failed; fixture state retained at ${root}`, { cause: error }); }
+  } catch (error) { failures.push(error); }
+
+  try {
+    await runtime?.remove(record, { keepData: false });
     await rm(root, { recursive: true, force: true });
+  } catch (error) {
+    throw new AggregateError([...failures, error], `KVM runtime cleanup failed; fixture state retained at ${root}`);
   }
+  if (failures.length) throw failures[0];
 }, 90_000);

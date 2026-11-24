@@ -10,7 +10,7 @@ export async function verifyAuxiliaryVm(input: {
   readonly rejected: (step: string, args: readonly string[]) => Promise<void>;
 }): Promise<{ readonly name: string; readonly id: string; readonly image: string }> {
   const name = smokeWorkspaceName("dim-smoke-vm"), root = await mkdtemp(path.join(tmpdir(), "dim-smoke-vm-source-"));
-  let id: string | undefined, granted = false, failure: unknown;
+  let id: string | undefined, granted = false;
   const startupCallerTimeout = input.startupTimeoutMilliseconds + 60_000;
   const guest = (...command: string[]) => ["exec", input.workspace.name, "--", ...command];
   try {
@@ -40,12 +40,15 @@ export async function verifyAuxiliaryVm(input: {
     if ((await input.run("immediate post-start retained VM artifact", guest("dim-vm", "exec", name, "--", "cat", "/home/dim/acceptance/result"))).stdout !== input.challenge) throw new OperatorInputError("VM did not retain data or immediate guest readiness");
     await input.run("exact VM workspace revocation", ["vm", "revoke", name, input.workspace.id]); granted = false;
     await input.rejected("revoked VM access denial", guest("dim-vm", "status", name));
-    return { name, id, image: input.image };
   } catch (error) {
-    failure = error;
-    throw new OperatorInputError(`auxiliary VM scenario failed for ${name} (${id ?? "identity unavailable; no unproven VM was discarded"}): ${error instanceof Error ? error.message : "unknown failure"}`, { cause: error });
+    const failure = new OperatorInputError(`auxiliary VM scenario failed for ${name} (${id ?? "identity unavailable; no unproven VM was discarded"}): ${error instanceof Error ? error.message : "unknown failure"}`, { cause: error });
+    await cleanup(failure);
+    throw failure;
   }
-  finally {
+  await cleanup();
+  return { name, id, image: input.image };
+
+  async function cleanup(failure?: OperatorInputError): Promise<void> {
     const cleanupErrors: unknown[] = [];
     if (id !== undefined) {
       if (granted) {
@@ -56,6 +59,9 @@ export async function verifyAuxiliaryVm(input: {
       catch (error) { cleanupErrors.push(error); }
     }
     try { await rm(root, { recursive: true, force: true }); } catch (error) { cleanupErrors.push(error); }
-    if (cleanupErrors.length) throw new AggregateError([...(failure === undefined ? [] : [failure]), ...cleanupErrors], `auxiliary VM cleanup needs inspection: ${name} (${id ?? "identity unavailable"})`);
+    if (cleanupErrors.length) {
+      const detail = `auxiliary VM cleanup needs inspection: ${name} (${id ?? "identity unavailable"})`;
+      throw new AggregateError(failure ? [failure, ...cleanupErrors] : cleanupErrors, failure ? `${failure.message}; ${detail}` : detail);
+    }
   }
 }

@@ -15,10 +15,30 @@ ip route add default via 10.0.2.2
 mkdir -p /sys/fs/cgroup
 mount -t cgroup2 cgroup2 /sys/fs/cgroup
 pids=
+free_page_reporting=0
 for argument in $(cat /proc/cmdline); do
-  case "$argument" in dim.pids=*) pids=${argument#dim.pids=} ;; esac
+  case "$argument" in
+    dim.pids=*) pids=${argument#dim.pids=} ;;
+    dim.free_page_reporting=1) free_page_reporting=1 ;;
+  esac
 done
 case "$pids" in ''|*[!0-9]*|0) /guest-exit 64; poweroff -f ;; esac
+if [ "$free_page_reporting" -eq 1 ]; then
+  reporting_negotiated() {
+    /bin/busybox modprobe virtio_balloon 2>/dev/null || return 1
+    # A bound driver completed probe; sysfs lists negotiated features from bit 0.
+    # VIRTIO_BALLOON_F_REPORTING is bit 5 (not the free-page hint bit).
+    for features in /sys/bus/virtio/drivers/virtio_balloon/virtio*/features; do
+      if [ -r "$features" ] && grep -Eq '^[01]{5}1' "$features"; then return 0; fi
+    done
+    return 1
+  }
+  if reporting_negotiated; then
+    echo "native QEMU free-page reporting: negotiated"
+  else
+    echo "native QEMU free-page reporting: unavailable (guest did not negotiate)" >&2
+  fi
+fi
 grep -qw pids /sys/fs/cgroup/cgroup.controllers || { /guest-exit 64; poweroff -f; }
 printf '+pids\n' >/sys/fs/cgroup/cgroup.subtree_control
 mkdir /sys/fs/cgroup/dim-job

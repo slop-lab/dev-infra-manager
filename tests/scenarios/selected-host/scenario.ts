@@ -177,7 +177,19 @@ export async function runHostSmoke(selected: HostProfile, options: SmokeOptions 
     if (recoveredSession.id !== inference.sessionId) throw new SmokeFailure(profile.name, "OpenCode recovery", "authentication or the owned session did not survive recreation");
     progress("recreate, reconnect, helper rediscovery, shared-channel HTTP, SSH identity and retained data");
     lanes.push({ name: "recreation-and-service-reconnection", status: "PASS" });
-  } finally {
+  } catch (failure) {
+    try { await cleanup(); }
+    catch (error) {
+      const primary = failure instanceof SmokeFailure || failure instanceof OperatorInputError ? failure.message : "unexpected runtime failure";
+      const teardown = error instanceof SmokeFailure ? error.message : "owned cleanup could not be confirmed";
+      throw new AggregateError([failure, error], `${primary}; ${teardown}`);
+    }
+    throw failure;
+  }
+  await cleanup();
+  return { workspace: owned, runtimeVersions, auxiliaryVm, inference, sessionModel, monitor: monitorEvidence, lanes, commands, endpoints };
+
+  async function cleanup(): Promise<void> {
     if (owned === undefined && attemptedCreate) {
       const partial = await dim(profile.name, ["show", profile.workspace, "--json"], true);
       if (partial.exitCode === 0) {
@@ -192,7 +204,6 @@ export async function runHostSmoke(selected: HostProfile, options: SmokeOptions 
       progress("exact owned cleanup");
     }
   }
-  return { workspace: owned, runtimeVersions, auxiliaryVm, inference, sessionModel, monitor: monitorEvidence, lanes, commands, endpoints };
 }
 
 

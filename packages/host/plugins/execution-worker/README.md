@@ -32,6 +32,14 @@ installed extensions. The wire schemas belong to execution contracts; the
 scheduler implementation is not a handler dependency. The complete worker
 configuration is exported from this package's `/config` entrypoint.
 
+## Ordinary QEMU memory
+
+The ordinary runner enables virtio free-page reporting so that the guest can
+return unused pages to QEMU. It logs whether the guest negotiated reporting
+before launching a job. A guest that does not negotiate it still runs normally.
+This does not change configured guest memory, the supervisor's hard limits, or
+scheduler capacity. The separate Ubuntu hardware runner is unchanged.
+
 ## Explicit Ubuntu hardware runner
 
 `dim execution qemu-image IMAGE --profile ubuntu-hardware [--ubuntu-image ABS]`
@@ -183,10 +191,14 @@ acquisition also emits closed phase start/finish records with monotonic duration
 and success/failure, including image preparation and credential admission.
 Authenticated Git operations add subprocess stdout/stderr byte counts, numeric
 exit, configured deadline and closed termination reason. These are process-output
-counts, not network transfer measurements. Blob/tree/context work is aggregated,
-not logged once per file. Presentation failure never replaces the operation's
-result. Each distinct pinned QEMU image is pulled and its RepoDigest validated
-once per attempt; identical runner/job references share that preparation, while
+counts, not network transfer measurements. When Git identifies a remote
+failure, the record can include a numeric HTTP status and discovery/RPC
+stage, or a fixed protocol-error or repository-not-found category. These
+observations do not prove stale authority and do not change job outcomes or
+retry behavior. Blob/tree/context work is aggregated, not logged once per file.
+Presentation failure never replaces the operation's result. Each distinct
+pinned QEMU image is pulled and its RepoDigest validated once per attempt;
+identical runner/job references share that preparation, while
 profile validation and fresh attempt authority remain required.
 
 `dim execution capacity /absolute/private/provider.json` optionally starts

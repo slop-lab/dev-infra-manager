@@ -326,10 +326,10 @@ it("fingerprints enabled module bytes and transactional runtime replacement with
   expect(await workspaceAgentGeneration()).not.toBe(promoted);
 });
 
-it("binds discovery implementation and trusted guest assets into the bridge generation", async () => {
+it("binds agent launch, discovery and trusted guest assets into the bridge generation", async () => {
   const names = workspaceAgentGenerationInputFiles().map((file) => path.basename(file));
   expect(names).toEqual(expect.arrayContaining([
-    "workspace-discovery.ts", "guestAssets.ts", "dim-workspace.mjs", "dim-environment.SKILL.md", "dim-nproc", "dim-workspace-ssh.bash"
+    "workspace-agent-launch.ts", "workspace-discovery.ts", "guestAssets.ts", "dim-workspace.mjs", "dim-environment.SKILL.md", "dim-nproc", "dim-workspace-ssh.bash"
   ]));
   const root = await mkdtemp(path.join(os.tmpdir(), "dim-discovery-generation-"));
   try {
@@ -376,11 +376,12 @@ setInterval(()=>{},1000);process.on('SIGTERM',()=>process.exit(0));
     if (args?.some((argument) => /workspace-agent-process\.(?:ts|js)$/.test(argument))) {
       // Replace only the detached bridge process; real guest writes still use
       // their exact runtime subprocess. No CLI launcher participates.
-      return spawn(command, [script, file], settings);
+      return spawn(process.execPath, [script, file], settings);
     }
     return spawn(command, args, settings);
   }) as typeof childProcess.spawn);
   syncBuiltinESMExports();
+  const failures: unknown[] = [];
   try {
     await ensureWorkspaceAgent(f.record, context);
     const configured: unknown = JSON.parse(await readFile(file, "utf8"));
@@ -394,8 +395,91 @@ setInterval(()=>{},1000);process.on('SIGTERM',()=>process.exit(0));
     const stale = { ...configured, generation: "0".repeat(64) };
     await writeFile(file, JSON.stringify(stale), { mode: 0o600 });
     await expect(runWorkspaceAgent(file)).rejects.toThrow(/generation changed before startup/);
-  } finally {
+  } catch (error) { failures.push(error); }
+  try {
     launch.mockRestore(); syncBuiltinESMExports(); probe.mockRestore();
-    try { process.kill(Number(await readFile(pidFile, "utf8")), "SIGTERM"); } catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
+  } catch (error) { failures.push(error); }
+  try {
+    process.kill(Number(await readFile(pidFile, "utf8")), "SIGTERM");
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) failures.push(error);
+  }
+  if (failures.length > 1) throw new AggregateError(failures, "workspace agent test or teardown failed");
+  if (failures.length) throw failures[0];
+});
+
+it.skipIf(process.platform !== "linux")("keeps a scoped agent's live stream across a user service stop", async (context) => {
+  const execute = promisify(execFile);
+  try { await execute("systemctl", ["--user", "show", "--property=Version"], { timeout: 3000 }); }
+  catch { return context.skip(); } // Standalone test hosts need no user manager.
+
+  const root = await mkdtemp(path.join(os.tmpdir(), "dim-workspace-agent-scope-"));
+  const workspaceId = randomUUID(), caller = `dim-test-agent-caller-${workspaceId}.service`;
+  const launcher = new URL("../../../packages/host/core/src/application/workspace-agent-launch.ts", import.meta.url).href;
+  const agent = path.join(root, "agent-${DIM_TEST_BRIDGE_LITERAL}.mjs"), callerPath = path.join(root, "caller.mjs");
+  const callerRecord = path.join(root, "caller.json"), agentRecord = path.join(root, "agent.json");
+  try {
+    await writeFile(agent, `
+import { once } from "node:events";
+import { readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+let stream;
+const server = createServer((request, response) => {
+  if (request.url === "/stream") { stream = response; response.write("before"); return; }
+  stream.end("after");
+  response.end(process.env.DIM_TEST_BRIDGE_LITERAL);
+});
+server.listen(0, "127.0.0.1");
+await once(server, "listening");
+writeFileSync(${JSON.stringify(agentRecord)}, JSON.stringify({
+  endpoint: "http://127.0.0.1:" + server.address().port,
+  cgroup: readFileSync("/proc/self/cgroup", "utf8"),
+  config: process.argv[2]
+}));
+// Bound the disposable fixture's lifetime even if the harness is interrupted.
+setTimeout(() => process.exit(1), 15000).unref();
+`);
+    const config = path.join(root, "${DIM_TEST_BRIDGE_LITERAL}.json");
+    await writeFile(callerPath, `
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { workspaceAgentCommand } from ${JSON.stringify(launcher)};
+process.env.DIM_TEST_BRIDGE_LITERAL = "from-caller";
+const { executable, args } = await workspaceAgentCommand(${JSON.stringify(workspaceId)}, ${JSON.stringify(agent)}, ${JSON.stringify(config)});
+writeFileSync(${JSON.stringify(callerRecord)}, JSON.stringify({
+  scope: args.find((argument) => argument.startsWith("--unit="))?.slice(7),
+  cgroup: readFileSync("/proc/self/cgroup", "utf8")
+}));
+const log = openSync(${JSON.stringify(path.join(root, "service.log"))}, "a", 0o600);
+const child = spawn(executable, args, { detached: true, stdio: ["ignore", log, log] });
+closeSync(log);
+await once(child, "exit");
+`);
+    await execute("systemd-run", ["--user", "--quiet", "--collect", "--property=RuntimeMaxSec=20s", `--unit=${caller}`, "--",
+      process.execPath, callerPath], { timeout: 3000 });
+    const ready = await vi.waitFor(async () => JSON.parse(await readFile(agentRecord, "utf8")) as {
+      endpoint: string; cgroup: string; config: string;
+    }, { timeout: 5000 });
+    const origin = JSON.parse(await readFile(callerRecord, "utf8")) as { scope: string; cgroup: string };
+    expect(origin.cgroup).toContain(`/${caller}`);
+    expect(origin.scope).toMatch(new RegExp(`^dim-workspace-agent-${workspaceId}-[a-f0-9]{16}$`));
+    expect(ready.cgroup).toContain(`/${origin.scope}.scope`);
+    expect(ready.cgroup).not.toContain(`/${caller}`);
+    expect(ready.config).toBe(config);
+    const signal = AbortSignal.timeout(5000), decoder = new TextDecoder();
+    const response = await fetch(`${ready.endpoint}/stream`, { signal });
+    const stream = response.body?.getReader();
+    if (!stream) throw new Error("agent test stream unavailable");
+    expect(decoder.decode((await stream.read()).value)).toBe("before");
+    await execute("systemctl", ["--user", "stop", caller], { timeout: 3000 });
+    expect(await (await fetch(`${ready.endpoint}/finish`, { signal })).text()).toBe("from-caller");
+    expect(decoder.decode((await stream.read()).value)).toBe("after");
+    expect((await stream.read()).done).toBe(true);
+  } finally {
+    const record = await readFile(callerRecord, "utf8").catch(() => "{}");
+    const { scope } = JSON.parse(record) as { scope?: string };
+    await execute("systemctl", ["--user", "stop", caller, ...(scope ? [`${scope}.scope`] : [])], { timeout: 3000 }).catch(() => {});
+    await rm(root, { recursive: true, force: true });
   }
 });

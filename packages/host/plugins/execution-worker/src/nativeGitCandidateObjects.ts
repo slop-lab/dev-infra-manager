@@ -5,8 +5,6 @@ import {
   effectiveUserId,
   type DisposableGit
 } from "./nativeGitCandidateProcess.js";
-import { assertObjectId, rawObjectIdLength, readVerifiedBlobObject,
-  readVerifiedTreeBytes, NativeGitObjectBytesError, type NativeGitObjectRead } from "./nativeGitObjectBytes.js";
 
 export type CandidateObjectLimits = {
   readonly maximumBlobBytes: number;
@@ -50,19 +48,11 @@ export async function readVerifiedCommit(
 export async function readVerifiedCommitObject(git: DisposableGit, objectId: string, signal: AbortSignal): Promise<{
   readonly objectId: string; readonly treeObjectId: string; readonly bytes: Buffer; readonly parents: readonly string[]
 }> {
-  const type = (await git.run(["--git-dir", git.repository, "cat-file", "-t", objectId], 64, signal)).toString("ascii").trim();
-  if (type !== "commit") throw new CandidateObjectError("candidate object is not a commit");
-  const bytes = await git.run(["--git-dir", git.repository, "cat-file", "commit", objectId], 1024 * 1024, signal);
-  try {
-    assertObjectId(git.objectFormat, "commit", bytes, objectId);
-  } catch (error) {
-    if (error instanceof NativeGitObjectBytesError) throw new CandidateObjectError(error.message, { cause: error });
-    throw error;
-  }
+  const bytes = await readObject(git, "commit", objectId, 1024 * 1024, signal);
   const lineEnd = bytes.indexOf(0x0a);
   const objectIdLength = git.objectFormat === "sha1" ? 40 : 64;
   const match = lineEnd < 0 ? null : new RegExp(`^tree ([0-9a-f]{${objectIdLength}})$`)
-    .exec(bytes.subarray(0, lineEnd).toString("ascii"));
+    .exec(bytes.subarray(0, lineEnd).toString("latin1"));
   if (match?.[1] === undefined) throw new CandidateObjectError("candidate commit has no canonical tree header");
   const end = bytes.indexOf(Buffer.from("\n\n"));
   if (end < 0) throw new CandidateObjectError("candidate commit has no header boundary");
@@ -85,9 +75,7 @@ export async function readVerifiedBlob(input: {
   const components = candidatePath(input.path, input.limits.maximumDepth);
   let tree = input.treeObjectId;
   for (const [index, component] of components.entries()) {
-    const listing = await readTree({
-      git: input.git, objectId: tree, maximumBytes: input.limits.maximumTreeBytes, signal: input.signal
-    });
+    const listing = await readTree(input.git, tree, input.limits.maximumTreeBytes, input.signal);
     const entry = listing.entries.find((candidate) => candidate.name === component);
     if (entry === undefined) throw new CandidateObjectError("candidate blob path is absent");
     if (index < components.length - 1) {
@@ -96,10 +84,8 @@ export async function readVerifiedBlob(input: {
       continue;
     }
     if (entry.mode === "40000") throw new CandidateObjectError("candidate blob path is not a regular file");
-    const bytes = await readBlob({
-      git: input.git, objectId: entry.objectId,
-      maximumBytes: Math.min(input.maximumBytes, input.limits.maximumBlobBytes), signal: input.signal
-    });
+    const bytes = await readObject(input.git, "blob", entry.objectId,
+      Math.min(input.maximumBytes, input.limits.maximumBlobBytes), input.signal);
     return { objectId: entry.objectId, mode: entry.mode, bytes };
   }
   throw new CandidateObjectError("candidate blob path is invalid");
@@ -131,6 +117,7 @@ export async function materializeVerifiedTree(input: {
       state, limits: input.limits, signal: input.signal
     });
     await assertAbsent(destination);
+    input.signal.throwIfAborted();
     await rename(staging, destination);
   } catch (error) {
     await rm(staging, { recursive: true, force: true });
@@ -140,10 +127,8 @@ export async function materializeVerifiedTree(input: {
 
 async function materializeDirectory(input: DirectoryMaterialization): Promise<void> {
   if (input.depth > input.limits.maximumDepth) throw new CandidateObjectError("candidate tree exceeds its depth limit");
-  const tree = await readTree({
-    git: input.git, objectId: input.treeObjectId,
-    maximumBytes: input.limits.maximumTreeBytes, signal: input.signal
-  });
+  const tree = await readTree(input.git, input.treeObjectId,
+    input.limits.maximumTreeBytes - input.state.treeBytes, input.signal);
   input.state.treeBytes += tree.byteLength;
   if (input.state.treeBytes > input.limits.maximumTreeBytes) throw new CandidateObjectError("candidate tree metadata exceeds its byte limit");
   const entries = tree.entries;
@@ -161,22 +146,17 @@ async function materializeDirectory(input: DirectoryMaterialization): Promise<vo
       input.limits.maximumMaterializedBytes - input.state.bytes
     );
     if (remaining < 0) throw new CandidateObjectError("candidate tree exceeds its byte limit");
-    const bytes = await readBlob({ git: input.git, objectId: entry.objectId, maximumBytes: remaining, signal: input.signal });
+    const bytes = await readObject(input.git, "blob", entry.objectId, remaining, input.signal);
     input.state.bytes += bytes.length;
     await writeFile(path, bytes, { flag: "wx", mode: entry.mode === "100755" ? 0o755 : 0o644 });
     await chmod(path, entry.mode === "100755" ? 0o755 : 0o644);
   }
 }
 
-async function readTree(input: NativeGitObjectRead): Promise<{ readonly entries: readonly TreeEntry[]; readonly byteLength: number }> {
-  let bytes: Buffer;
-  try {
-    bytes = await readVerifiedTreeBytes(input);
-  } catch (error) {
-    if (error instanceof NativeGitObjectBytesError) throw new CandidateObjectError(error.message, { cause: error });
-    throw error;
-  }
-  const rawLength = rawObjectIdLength(input.git.objectFormat);
+async function readTree(git: DisposableGit, objectId: string, maximumBytes: number,
+  signal: AbortSignal): Promise<{ readonly entries: readonly TreeEntry[]; readonly byteLength: number }> {
+  const bytes = await readObject(git, "tree", objectId, maximumBytes, signal);
+  const rawLength = git.objectFormat === "sha1" ? 20 : 32;
   const entries: TreeEntry[] = [];
   const names = new Set<string>();
   let offset = 0;
@@ -185,7 +165,7 @@ async function readTree(input: NativeGitObjectRead): Promise<{ readonly entries:
     const nul = space < 0 ? -1 : bytes.indexOf(0, space + 1);
     const nextOffset = nul + 1 + rawLength;
     if (space < 0 || nul < 0 || nextOffset > bytes.length) throw new CandidateObjectError("candidate tree encoding is invalid");
-    const mode = bytes.subarray(offset, space).toString("ascii");
+    const mode = bytes.subarray(offset, space).toString("latin1");
     if (mode !== "40000" && mode !== "100644" && mode !== "100755") {
       throw new CandidateObjectError("candidate tree contains an unsafe entry mode");
     }
@@ -198,13 +178,13 @@ async function readTree(input: NativeGitObjectRead): Promise<{ readonly entries:
   return { entries, byteLength: bytes.length };
 }
 
-async function readBlob(input: NativeGitObjectRead): Promise<Buffer> {
-  try {
-    return await readVerifiedBlobObject(input);
-  } catch (error) {
-    if (error instanceof NativeGitObjectBytesError) throw new CandidateObjectError(error.message, { cause: error });
-    throw error;
-  }
+async function readObject(git: DisposableGit, type: "commit" | "tree" | "blob", objectId: string, maximumBytes: number,
+  signal: AbortSignal): Promise<Buffer> {
+  const value = await git.readObject(type, objectId, maximumBytes, signal);
+  if (value === "missing") throw new CandidateObjectError(`candidate ${type} object is absent`);
+  if (value === "wrong-type") throw new CandidateObjectError(`candidate object is not a ${type}`);
+  if (value === "byte-limit") throw new CandidateObjectError(`native Git ${type} exceeds its byte limit`);
+  return value;
 }
 
 function candidatePath(path: string, maximumDepth: number): readonly string[] {

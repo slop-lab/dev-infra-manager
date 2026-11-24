@@ -35,6 +35,7 @@ let api: ReturnType<typeof createDimController> | undefined;
 let foreign: {id: string, marker: string} | undefined;
 const previousCoreRoot = process.env.DIM_STATE_ROOT;
 process.env.DIM_STATE_ROOT = store.root;
+const failures: unknown[] = [];
 try {
   record = await service.create({ name: "relay-smoke", source: { url: "https://example.invalid/relay-smoke.git" }, image });
   const agent = await runtime.inspect(record); assert.ok(agent?.running);
@@ -130,15 +131,20 @@ try {
   await service.discard(record.name); record = undefined;
   assert.equal(await controller.authenticate(token), undefined);
   console.log("PASS owned Sysbox loopback relay, reuse, concurrent binary half-close, UUID fencing and discard");
-} finally {
-  await removeForeign();
-  if (api) await closeApi(api);
-  await plugin?.dispose();
-  if (previousCoreRoot === undefined) delete process.env.DIM_STATE_ROOT; else process.env.DIM_STATE_ROOT = previousCoreRoot;
+} catch (error) { failures.push(error); }
+
+const cleanupFailures: unknown[] = [];
+try { await removeForeign(); } catch (error) { cleanupFailures.push(error); }
+try { if (api) await closeApi(api); } catch (error) { cleanupFailures.push(error); }
+try { await plugin?.dispose(); } catch (error) { cleanupFailures.push(error); }
+if (previousCoreRoot === undefined) delete process.env.DIM_STATE_ROOT; else process.env.DIM_STATE_ROOT = previousCoreRoot;
+try {
   if (!record) { try { record = await store.read("relay-smoke"); } catch (error) { if (!(error instanceof Error) || error.name !== "MissingRecordError") throw error; } }
   if (record) { await store.write(record); await service.discard(record.name); }
   await rm(root, { recursive: true, force: true });
-}
+} catch (error) { cleanupFailures.push(new Error(`workspace cleanup failed at ${root}`, { cause: error })); }
+if (cleanupFailures.length) throw new AggregateError([...failures, ...cleanupFailures], "controller relay smoke cleanup failed");
+if (failures.length) throw failures[0];
 
 function exchange(target: {host: string, port: number}, input: Buffer): Promise<Buffer> {
   return new Promise((resolve, reject) => {

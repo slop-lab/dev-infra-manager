@@ -24,6 +24,8 @@ export type RepositoryExtensionContext = {
   /** Exclusive against participating mutations, not reads. Callbacks must not acquire another lane/fence. */
   readonly serialize: <Result>(operation: () => Promise<Result>) => Promise<Result>;
   readonly mutate: <Result>(scope: RepositoryMutationScope, operation: () => Promise<Result>) => Promise<Result>;
+  /** Order a read with repository writers without classifying it as a mutation. The read owns normal read admission when it runs. */
+  readonly readInMutationOrder: <Result>(scope: RepositoryMutationScope, operation: () => Promise<Result>) => Promise<Result>;
   readonly read: <Result>(operation: () => Promise<Result>) => Promise<Result>;
 };
 export type RepositoryAttachment = {

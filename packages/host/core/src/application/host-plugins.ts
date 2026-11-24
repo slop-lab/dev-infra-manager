@@ -1,8 +1,8 @@
-import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { UserError } from "../errors.js";
+import { readInstalledPluginNames } from "./installed-plugin-metadata.js";
 import { resolveHostPluginModule } from "../pluginModule.js";
 import { type WorkspaceRuntimeFactoryContext, type HostExecutionRouting } from "../plugin-api.js";
 import { type WorkspaceHostPlugin, type HostPluginExtension } from "../plugin-api.js";
@@ -19,41 +19,27 @@ export function hostPluginHome(): string {
 
 export async function loadHostPlugins(): Promise<readonly WorkspaceHostPlugin[]> {
   const home = hostPluginHome();
-  let raw: unknown;
-  try { raw = JSON.parse(await readFile(path.join(home, "plugins.json"), "utf8")); }
-  catch (error) { if (hasCode(error, "ENOENT")) return []; throw error; }
-  if (!isObject(raw) || raw.schemaVersion !== 1 || !Array.isArray(raw.plugins)
-    || !raw.plugins.every((value: unknown) => typeof value === "string" && value.length > 0)) {
-    throw new UserError("invalid installed DIM plugin manifest");
-  }
+  const installed = await readInstalledPluginNames(home);
   const plugins: WorkspaceHostPlugin[] = [];
   const names = new Set<string>(), commands = new Set<string>(), runtimes = new Set(["container"]), schemes = new Set<string>(), services = new Set(["workspace"]);
-  for (const specifier of new Set<string>(raw.plugins)) {
+  for (const specifier of new Set(installed)) {
     const module: unknown = await import(pathToFileURL(await resolveHostPluginModule(home, specifier)).href);
     if (!isObject(module) || module.hostPlugin === undefined) continue;
     const plugin = parseHostPlugin(module.hostPlugin);
-    if (names.has(plugin.name)) throw new UserError(`duplicate host plugin '${plugin.name}'`);
-    names.add(plugin.name);
-    for (const name of plugin.workspaceServices?.names ?? []) {
-      if (services.has(name)) throw new UserError(`duplicate workspace service '${name}'`);
-      services.add(name);
-    }
-    for (const command of plugin.commands ?? []) {
-      if (commands.has(command.name)) throw new UserError(`duplicate host plugin command '${command.name}'`);
-      commands.add(command.name);
-    }
-    if (plugin.runtime) {
-      if (runtimes.has(plugin.runtime.name)) throw new UserError(`duplicate workspace runtime '${plugin.runtime.name}'`);
-      runtimes.add(plugin.runtime.name);
-    }
-    for (const scheme of plugin.source?.schemes ?? []) {
-      if (schemes.has(scheme)) throw new UserError(`duplicate workspace source scheme '${scheme}'`);
-      schemes.add(scheme);
-    }
+    reservePluginName(names, plugin.name, "host plugin");
+    for (const name of plugin.workspaceServices?.names ?? []) reservePluginName(services, name, "workspace service");
+    for (const command of plugin.commands ?? []) reservePluginName(commands, command.name, "host plugin command");
+    if (plugin.runtime) reservePluginName(runtimes, plugin.runtime.name, "workspace runtime");
+    for (const scheme of plugin.source?.schemes ?? []) reservePluginName(schemes, scheme, "workspace source scheme");
     plugins.push(plugin);
   }
   hostPluginExtensions(plugins);
   return plugins;
+}
+
+function reservePluginName(names: Set<string>, name: string, kind: string): void {
+  if (names.has(name)) throw new UserError(`duplicate ${kind} '${name}'`);
+  names.add(name);
 }
 
 function parseHostPlugin(value: unknown): WorkspaceHostPlugin {
@@ -151,6 +137,10 @@ export function composeWorkspaceRuntime(context: WorkspaceRuntimeFactoryContext)
     },
     runtime: {
       inspect: async (record) => (await get(record.runtime)).inspect(record),
+      usage: async (record) => {
+        const runtime = await get(record.runtime);
+        return runtime.usage ? runtime.usage(record) : { status: "unsupported" };
+      },
       create: async (record) => (await get(record.runtime)).create(record),
       start: async (record) => {
         await (await get(record.runtime)).start(record);
@@ -200,7 +190,6 @@ export function composeWorkspaceRuntime(context: WorkspaceRuntimeFactoryContext)
 
 function identifier(value: unknown): value is string { return typeof value === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(value); }
 function isObject(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === "object" && !Array.isArray(value); }
-function hasCode(error: unknown, code: string): boolean { return isObject(error) && error.code === code; }
 
 function description(value: unknown): value is string { return typeof value === "string" && value.length > 0 && value.length <= 2000; }
 

@@ -5,6 +5,8 @@ repositories, initial snapshot import, scoped smart-HTTP reads/ref writes and
 recoverable protected-ref compare-and-swap. Review, merge policy, Git-CI,
 workflow compilation and external webhook delivery are independently selected
 control-plane plugins. Repository-only operation requires none of them.
+The [push and protected-promotion contract](../native-git-push-and-promotion.md)
+states the user-visible behavior independently of the transport implementation.
 
 ## Repository and transport ownership
 
@@ -126,6 +128,12 @@ bounded selected commit/tree/blob integrity checks. Activation, generation,
 effective policy, protected heads, ownership and selected target identities
 remain live authority checks; removing whole-store scans does not waive them.
 Unrelated object-store or retained-bundle tamper detection is not claimed.
+
+For CI candidate acquisition, Git validates incoming objects when fetching into
+the worker's private, disposable object database. The worker does not rehash
+the selected objects after reading them from that database. It still checks
+the exact candidate and tree against the execution grant, the configured
+workflow and script digests, and the extraction paths, modes and resource limits.
 
 Whole-repository integrity inspection belongs only to an explicit operator
 action or an already-defined genuine failure-recovery operation, never routine

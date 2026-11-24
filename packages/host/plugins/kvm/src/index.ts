@@ -52,13 +52,16 @@ export async function configureKvm(stateRoot: string, runner: CommandRunner, ima
     "-c", "test ! -e /output/kvm && test ! -L /output/kvm && mknod /output/kvm c 10 232 && chmod 0666 /output/kvm"], { ...(options.signal === undefined ? {} : { signal: options.signal }) });
   const container = created.stdout.trim();
   if (created.exitCode !== 0 || !/^[a-f0-9]{64}$/.test(container)) throw new UserError(`KVM helper creation failed: ${created.stderr.trim()}`);
+  let failure: { error: unknown } | undefined;
   try {
     const result = await runner.run("docker", ["start", "--attach", container], { ...(options.signal === undefined ? {} : { signal: options.signal }) });
     if (result.exitCode !== 0) throw new UserError(`KVM node preparation failed: ${result.stderr.trim()}`);
-  } finally {
-    const removed = await (options.cleanupRunner ?? runner).run("docker", ["rm", "--force", container]);
-    if (removed.exitCode !== 0) throw new UserError(`cannot remove owned KVM preparation container ${container}: ${removed.stderr.trim()}`);
+  } catch (error) {
+    failure = { error };
   }
+  const removed = await (options.cleanupRunner ?? runner).run("docker", ["rm", "--force", container]);
+  if (removed.exitCode !== 0) throw new UserError(`cannot remove owned KVM preparation container ${container}: ${removed.stderr.trim()}`);
+  if (failure !== undefined) throw failure.error;
   return kvmDevice(stateRoot);
 }
 

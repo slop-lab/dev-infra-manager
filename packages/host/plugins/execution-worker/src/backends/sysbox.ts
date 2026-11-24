@@ -30,6 +30,7 @@ export function createSysboxBackend(routing?: HostExecutionRouting): ExecutionBa
     let failureCode = "candidate-acquisition-failed";
     const nonce = input.artifactNonce ?? randomUUID();
     let id: string | undefined, artifactSource: BackendArtifactSource = { kind: "archive", nonce, index: [] };
+    let failure: { error: unknown } | undefined;
     try {
       await acquisitionOperation("candidate-acquisition", () => input.acquireCandidate({ workspace, scriptFile: script, signal, diagnostics: output.stderr }), output.stderr);
       failureCode = "job-configuration-failed";
@@ -65,16 +66,25 @@ export function createSysboxBackend(routing?: HostExecutionRouting): ExecutionBa
           ? { kind: "exited", exitCode } : { kind: "executor-failure", code: "container-observer-failed" };
       } finally { stop.abort(); await Promise.allSettled(observations); }
     } catch (error) {
-      if (id === undefined && failureCode === "container-launch-failed") artifactSource = { kind: "unavailable", nonce, error: "artifact-export-failed" };
-      writeAcquisitionDiagnostic(output.stderr, error, candidateFailureCode(error));
-      completion = { kind: "executor-failure", code: failureCode === "candidate-acquisition-failed"
-        ? candidateFailureCode(error) ?? failureCode : failureCode };
-    } finally {
       try {
-        try { if (id !== undefined) artifactSource = await exportContainerArtifacts(input, id, nonce); }
-        finally { if (!await cleanupNativeContainer(input.runner, claim, "sysbox", id)) throw new Error("owned Sysbox cleanup is uncertain"); }
-      } finally { captured = output.result(); }
+        if (id === undefined && failureCode === "container-launch-failed") artifactSource = { kind: "unavailable", nonce, error: "artifact-export-failed" };
+        writeAcquisitionDiagnostic(output.stderr, error, candidateFailureCode(error));
+        completion = { kind: "executor-failure", code: failureCode === "candidate-acquisition-failed"
+          ? candidateFailureCode(error) ?? failureCode : failureCode };
+      } catch (reportingError) {
+        failure = { error: reportingError };
+      }
     }
+    // Capture artifacts before removing the container; uncertain cleanup still fences the slot.
+    try {
+      try {
+        if (id !== undefined) artifactSource = await exportContainerArtifacts(input, id, nonce);
+      } catch (error) {
+        failure = { error };
+      }
+      if (!await cleanupNativeContainer(input.runner, claim, "sysbox", id)) throw new Error("owned Sysbox cleanup is uncertain");
+    } finally { captured = output.result(); }
+    if (failure !== undefined) throw failure.error;
     if (input.signal.aborted) completion = { kind: "cancelled" };
     else if (output.exceeded) completion = { kind: "output-limit-exceeded" };
     else if (timeout.aborted) completion = { kind: "timed-out" };

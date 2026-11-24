@@ -67,8 +67,12 @@ export function parseCapabilities(value: unknown): CliHostCapabilities {
   return { protocol: cliHostProtocol, versions: value.versions as number[] };
 }
 export function parseWorkspaceEndpoint(value: unknown): WorkspaceEndpoint {
-  if (!object(value) || !text(value.workspaceId) || !["running", "stopped", "missing", "unknown"].includes(String(value.runtimeStatus))) throw new CliHostProtocolError("Host returned an invalid workspace endpoint");
-  return { workspaceId: value.workspaceId, runtimeStatus: value.runtimeStatus as WorkspaceEndpoint["runtimeStatus"] };
+  if (!object(value) || !text(value.workspaceId)) throw new CliHostProtocolError("Host returned an invalid workspace endpoint");
+  const { workspaceId, runtimeStatus } = value;
+  if (runtimeStatus !== "running" && runtimeStatus !== "stopped" && runtimeStatus !== "missing" && runtimeStatus !== "unknown") {
+    throw new CliHostProtocolError("Host returned an invalid workspace endpoint");
+  }
+  return { workspaceId, runtimeStatus };
 }
 function object(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === "object" && !Array.isArray(value); }
 function text(value: unknown): value is string { return typeof value === "string" && value.length > 0 && !value.includes("\0"); }

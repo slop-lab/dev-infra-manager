@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { parseNativeJson } from "./native-json.js";
 
 const maximumBodyBytes = 4 * 1024;
 
@@ -24,12 +25,8 @@ export async function readBoundedJson(request: IncomingMessage): Promise<unknown
     if (size > maximumBodyBytes) throw new NativeGitBundleHttpError("request body is too large");
     chunks.push(buffer);
   }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch (error) {
-    if (error instanceof SyntaxError) throw new NativeGitBundleHttpError("request body must be valid JSON", { cause: error });
-    throw error;
-  }
+  return parseNativeJson(Buffer.concat(chunks).toString("utf8"),
+    (cause) => new NativeGitBundleHttpError("request body must be valid JSON", { cause }));
 }
 
 export function isNativeGitBusinessRequest(method: string | undefined, path: string): boolean {

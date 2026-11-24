@@ -61,17 +61,18 @@ export function openNativeGitCandidateReadAuthority(
   budget: CandidateMaterializationBudget = { entries: 0, bytes: 0, treeBytes: 0 }
 ): NativeGitCandidateReadSession {
   const parsed = parseOptions(options);
-  let closed = false;
+  const lifetime = new AbortController();
+  let cleanup: Promise<void> | undefined;
   let opened: Promise<DisposableGit> | undefined;
   let fetched: Promise<Awaited<ReturnType<typeof readVerifiedCommit>>> | undefined;
   async function git(signal: AbortSignal) {
-    if (closed) throw new NativeGitCandidateReadError("candidate reader session is closed");
+    if (lifetime.signal.aborted) throw new NativeGitCandidateReadError("candidate reader session is closed");
     signal.throwIfAborted();
     opened ??= openDisposableGit({ executable: parsed.gitExecutable, temporaryRoot: parsed.temporaryRoot,
       objectFormat: parsed.objectFormat, username: parsed.credential.username, password: parsed.credential.password,
       ...(parsed.credentialProvider === undefined ? {} : { credentialProvider: parsed.credentialProvider }),
       timeoutMilliseconds: parsed.limits.processTimeoutMilliseconds,
-      ...(parsed.diagnostics === undefined ? {} : { diagnostics: parsed.diagnostics }) }, signal);
+      ...(parsed.diagnostics === undefined ? {} : { diagnostics: parsed.diagnostics }) }, AbortSignal.any([lifetime.signal, signal]));
     return opened;
   }
   async function candidate(signal: AbortSignal) {
@@ -129,14 +130,14 @@ export function openNativeGitCandidateReadAuthority(
         await current(input.signal);
       }, parsed.diagnostics);
     },
-    async close() {
-      if (closed) return; closed = true;
+    close: () => cleanup ??= (async () => {
+      lifetime.abort();
       if (opened !== undefined) {
         let session: DisposableGit;
         try { session = await opened; } catch { return; }
         await session.close();
       }
-    },
+    })(),
     async resolveProtectedHead(input) {
       assertScope(parsed.claim, input);
       if (input.protectedRef !== parsed.claim.protectedRef) throw new NativeGitCandidateReadError("protected ref is outside the claim");
@@ -237,7 +238,7 @@ async function fetchCandidate(git: DisposableGit, options: ParsedOptions, signal
     ], 64 * 1024, signal);
     await acquisitionOperation("object-verification", async () => {
       const fetched = (await git.run([
-        "--git-dir", git.repository, "rev-parse", "--verify", "refs/dim/candidate^{commit}"
+        "--no-replace-objects", "--git-dir", git.repository, "rev-parse", "--verify", "refs/dim/candidate"
       ], 128, signal)).toString("ascii").trim();
       if (fetched !== options.claim.candidateCommit) throw new NativeGitCandidateReadError("native Git returned a different candidate commit");
     }, options.diagnostics);
@@ -318,8 +319,14 @@ export async function withNativeGitExecutionReadAuthority<T>(options: Omit<Nativ
       if (input.repositoryId !== descriptor.repositoryId) throw new NativeGitCandidateReadError("source context is limited to the primary input");
       return select(input).exportSourceContext!(input);
     } };
+  const closeReaders = async () => {
+    const cleanup = await Promise.allSettled([...readers.values()].map((reader) => reader.close()));
+    const failures = cleanup.filter((entry): entry is PromiseRejectedResult => entry.status === "rejected");
+    if (failures.length) throw new AggregateError(failures.map((entry) => entry.reason), "candidate reader cleanup failed");
+  };
+  let result: T;
   try {
-    const result = await action(authority);
+    result = await action(authority);
     // The remote probe authenticates the live execution lease again, including
     // dependency heads and current-attempt authority, even when objects are cached.
     await acquisitionOperation("protected-head", async () => {
@@ -327,10 +334,10 @@ export async function withNativeGitExecutionReadAuthority<T>(options: Omit<Nativ
         protectedRef: descriptor.protectedRef, signal });
       if (head !== descriptor.expectedProtectedHead) throw new NativeGitCandidateReadError("protected head changed before candidate handoff");
     });
-    return result;
-  } finally {
-    const cleanup = await Promise.allSettled([...readers.values()].map((reader) => reader.close()));
-    const failures = cleanup.filter((entry): entry is PromiseRejectedResult => entry.status === "rejected");
-    if (failures.length) throw new AggregateError(failures.map((entry) => entry.reason), "candidate reader cleanup failed");
+  } catch (error) {
+    await closeReaders();
+    throw error;
   }
+  await closeReaders();
+  return result;
 }

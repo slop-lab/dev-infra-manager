@@ -25,6 +25,12 @@ function headers(input: IncomingHttpHeaders): Record<string, string | string[]> 
 export function openWorkspaceServiceChannel(options: WorkspaceServiceChannelOptions): {
   readonly ready: Promise<number>; readonly closed: Promise<void>; close(): Promise<void>;
 } {
+  if (options.signal.aborted) {
+    const ready = Promise.reject<number>(new UserError("workspace internal service channel cancelled before opening"));
+    void ready.catch(() => {});
+    const closed = Promise.resolve();
+    return { ready, closed, close: () => closed };
+  }
   const controller = new AbortController();
   const toGuest = new PassThrough(), fromGuest = new PassThrough();
   const wire = Duplex.from({ readable: fromGuest, writable: toGuest });
@@ -71,22 +77,24 @@ export function openWorkspaceServiceChannel(options: WorkspaceServiceChannelOpti
   server.emit("connection", wire);
   const abort = () => controller.abort();
   options.signal.addEventListener("abort", abort, { once: true });
-  if (options.signal.aborted) controller.abort();
   controller.signal.addEventListener("abort", () => { for (const session of sessions) session.destroy(); wire.destroy(); toGuest.destroy(); fromGuest.destroy(); }, { once: true });
   const closed = (async () => {
+    let failure: { error: unknown } | undefined;
     try {
       await options.exec(["node", "--input-type=commonjs", "-e", workspaceServiceGuest, "--", String(options.port), workspaceServiceMarker, options.token], {
         stdin: toGuest, stdout: fromGuest, stderr: new Writable({ write(_chunk, _encoding, done) { done(); } }), signal: controller.signal,
       });
-    } finally {
-      rejectReady(new UserError("workspace internal service channel disconnected"));
-      controller.abort(); options.signal.removeEventListener("abort", abort);
-      const code = await options.exec(["node", "--input-type=commonjs", "-e", workspaceServiceCleanup, "--", options.token], {
-        signal: AbortSignal.timeout(3000), stdout: new Writable({ write(_chunk, _encoding, done) { done(); } }),
-        stderr: new Writable({ write(_chunk, _encoding, done) { done(); } }),
-      });
-      if (code !== 0) throw new UserError(`owned workspace service channel cleanup could not be confirmed (exit ${code})`);
+    } catch (error) {
+      failure = { error };
     }
+    rejectReady(new UserError("workspace internal service channel disconnected"));
+    controller.abort(); options.signal.removeEventListener("abort", abort);
+    const code = await options.exec(["node", "--input-type=commonjs", "-e", workspaceServiceCleanup, "--", options.token], {
+      signal: AbortSignal.timeout(3000), stdout: new Writable({ write(_chunk, _encoding, done) { done(); } }),
+      stderr: new Writable({ write(_chunk, _encoding, done) { done(); } }),
+    });
+    if (code !== 0) throw new UserError(`owned workspace service channel cleanup could not be confirmed (exit ${code})`);
+    if (failure !== undefined) throw failure.error;
   })();
   void closed.catch((error: unknown) => rejectReady(error instanceof Error ? error : new UserError("workspace service channel failed")));
   return { ready, closed, async close() { controller.abort(); await closed; } };

@@ -57,6 +57,11 @@ Ledger format 3 requires a fresh CP state directory. Combined host-router format
 
 Hosts connect using the separate [host LLM router](../../../host/plugins/llm-router/README.md). The host holds CP principal credentials privately and exposes separate guest credentials through its UUID-fenced gateway. The control plane treats supplied workspace identity as audit metadata from its explicitly trusted issuer; workspace liveness belongs to that host. It never trusts a browser or guest claiming a different project.
 
+For automatic attachment on a supported host, use the
+[enrollment staging tool](../../../host/plugins/llm-router/README.md#stage-an-automatic-attachment-enrollment)
+to review the exact issuer/project/route grant and the host's acquired-source
+mapping together. This does not create an LLM project or change its policy.
+
 ## Policy and accounting
 
 All six service and project policy limits default to `null` (unlimited): concurrent
